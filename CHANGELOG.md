@@ -1,5 +1,10 @@
 # 插件市场更新日志
 
+## 2026-12-05 Codex 原生外部插件模板
+
+- 新增 [codex.plugins.toml 模板](docs/examples/codex.plugins.toml)：配合独立 Rust 原生实现 `codex-ext`（`reload_mode = "overlap"`、`drain_timeout_ms = 300000`），沿用既有 `config/codex.toml` `[main]` 结构与 PostgreSQL `codex` schema v5。
+- 当前先保留 [codex.py](plugins/codex.py) 继续在 Python 宿主运行；待真机验收 `codex-ext` 后再将模板复制到 `plugins/codex.plugins.toml` 并归档 `codex.py` 为 `.py_disable`。
+
 ## 2026-11-20 停用旧 Python 监测插件
 
 - [ds_monitor.py](plugins/ds_monitor.py_disable) 归档为 `.py_disable`，宿主不再扫描；现行部署使用 Rust ds-monitor 0.6.0+ 的原生 `serve-ica` 外部插件，清单格式见 [模板](docs/examples/ds_monitor.plugins.toml)。
