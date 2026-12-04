@@ -33,10 +33,10 @@
 
 ## 插件文档
 
-- Codex 订阅查询（[codex.py](plugins/codex.py)）：指定群 `/codex check`，只读复用 DSH 当前账号，
+- Codex 订阅与生图（旧 [codex.py](plugins/codex.py_disable) 已归档停用，现行使用原生外部插件 `codex-ext`）：指定群 `/codex check`，只读复用 DSH 当前账号，
   显示套餐、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
   额度上涨报告 reset，上次余额不为 0% 时附上“浪费了xx%额度😭”。
-  配置和 DSH 离线/重启行为见 [使用说明](docs/codex.md)；原生外部插件清单模板见 [docs/examples/codex.plugins.toml](docs/examples/codex.plugins.toml)（当前保留 `codex.py` 运行，真机验收后再切换）。
+  配置和 DSH 离线/重启行为见 [使用说明](docs/codex.md)；原生外部插件清单模板见 [docs/examples/codex.plugins.toml](docs/examples/codex.plugins.toml)。
 - DeepSeek 监测（旧 [ds_monitor.py](plugins/ds_monitor.py_disable) 已归档停用，现行使用原生外部插件）：运行副本、命令、更新回滚与发布熔断见
   [监测插件维护说明](docs/ds-monitor.md)；原生清单模板见 [docs/examples/ds_monitor.plugins.toml](docs/examples/ds_monitor.plugins.toml)。
 - 名竞小工具（[namerena.py](plugins/namerena.py)）：命令表、依赖与配置项、`+ol` 导出格式见

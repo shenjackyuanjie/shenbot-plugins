@@ -1,6 +1,6 @@
 # Codex 订阅查询
 
-插件：[codex.py](../plugins/codex.py)，版本 **0.8.1**；原生外部进程插件清单模板见 [codex.plugins.toml](examples/codex.plugins.toml)（对应独立 Rust 项目 `codex-ext`，当前先保留 `codex.py` 运行，真机验收后再切换）。
+原 Python 插件 [codex.py](../plugins/codex.py_disable)（版本 **0.8.1**）已归档停用；现行使用独立 Rust 原生外部进程插件 `codex-ext`，原生插件清单模板见 [codex.plugins.toml](examples/codex.plugins.toml)。
 
 在白名单群中发送完整命令 `/codex check`，查询 **DSH 当前选中的 Codex 账号**：
 

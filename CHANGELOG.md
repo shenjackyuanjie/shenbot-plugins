@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-05 停用旧 Python Codex 插件并切换 ext
+
+- [codex.py](plugins/codex.py_disable) 归档为 `.py_disable`，宿主不再扫描；现行切换为 Rust 原生外部插件 `codex-ext`（`reload_mode = "overlap"`、`drain_timeout_ms = 300000`），清单模板见 [codex.plugins.toml](docs/examples/codex.plugins.toml)。
+
 ## 2026-12-05 Codex 原生外部插件模板
 
 - 新增 [codex.plugins.toml 模板](docs/examples/codex.plugins.toml)：配合独立 Rust 原生实现 `codex-ext`（`reload_mode = "overlap"`、`drain_timeout_ms = 300000`），沿用既有 `config/codex.toml` `[main]` 结构与 PostgreSQL `codex` schema v5。
