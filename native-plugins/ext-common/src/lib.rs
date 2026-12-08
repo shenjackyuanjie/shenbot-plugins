@@ -108,23 +108,34 @@ impl HostLogLayer {
         }
     }
 
-    fn emit(&self, level: LogLevel, text: String) {
+    fn emit(&self, level: LogLevel, text: &str) {
+        let mut lines = text
+            .split(['\n', '\r'])
+            .filter(|line| !line.trim().is_empty())
+            .peekable();
+        if lines.peek().is_none() {
+            return;
+        }
         let sink = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(sink) = &state.sink {
                 Some(sink.clone())
             } else {
                 if state.max_buffered > 0 {
-                    if state.buffer.len() >= state.max_buffered {
-                        state.buffer.pop_front();
+                    for line in lines {
+                        if state.buffer.len() >= state.max_buffered {
+                            state.buffer.pop_front();
+                        }
+                        state.buffer.push_back((level, line.to_owned()));
                     }
-                    state.buffer.push_back((level, text));
                 }
                 return;
             }
         };
         if let Some(sink) = sink {
-            let _ = sink.try_log(level, &text);
+            for line in lines {
+                let _ = sink.try_log(level, line);
+            }
         }
     }
 }
@@ -149,7 +160,7 @@ impl<S: Subscriber> Layer<S> for HostLogLayer {
             Level::WARN => LogLevel::Warn,
             Level::ERROR => LogLevel::Error,
         };
-        self.emit(level, text);
+        self.emit(level, &text);
     }
 }
 
@@ -232,6 +243,30 @@ mod tests {
                 (LogLevel::Info, "boot ready".to_owned()),
                 (LogLevel::Error, "runtime failure reason=boom".to_owned()),
                 (LogLevel::Debug, "detail".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_multiline_messages_and_skips_blank_lines() {
+        let layer = HostLogLayer::new();
+        let sink = Arc::new(MemorySink::default());
+        let subscriber = tracing_subscriber::registry().with(layer.clone());
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("boot line 1\r\n\r\nboot line 2\n   \nboot line 3");
+            layer.attach_sink(sink.clone());
+            tracing::warn!("warn 1\n\nwarn 2\r\n");
+        });
+
+        assert_eq!(
+            sink.snapshot(),
+            vec![
+                (LogLevel::Info, "boot line 1".to_owned()),
+                (LogLevel::Info, "boot line 2".to_owned()),
+                (LogLevel::Info, "boot line 3".to_owned()),
+                (LogLevel::Warn, "warn 1".to_owned()),
+                (LogLevel::Warn, "warn 2".to_owned()),
             ]
         );
     }
