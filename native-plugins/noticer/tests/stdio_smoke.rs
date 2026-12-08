@@ -16,18 +16,18 @@ fn reserve_free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn read_non_log_frame(stdout: &mut BufReader<std::process::ChildStdout>) -> PluginToHost {
+fn read_non_log_frame(
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    logs: &mut Vec<String>,
+) -> PluginToHost {
     let mut line = String::new();
     loop {
         line.clear();
         let n = stdout.read_line(&mut line).unwrap();
         assert!(n > 0, "noticer-ext stdout closed unexpectedly");
         let frame: PluginToHost = serde_json::from_str(line.trim_end()).unwrap();
-        if let PluginToHost::Log { message, .. } = &frame {
-            assert!(
-                !message.contains('\n') && !message.contains('\r'),
-                "log frame must be single-line, got: {message:?}"
-            );
+        if let PluginToHost::Log { message, .. } = frame {
+            logs.push(message);
             continue;
         }
         return frame;
@@ -66,9 +66,10 @@ notice = {{ id = -123456, desc = "测试提醒群" }}
 
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut logs = Vec::new();
 
     // 1. 验证 Hello 订阅项
-    let first = read_non_log_frame(&mut stdout);
+    let first = read_non_log_frame(&mut stdout, &mut logs);
     match first {
         PluginToHost::Hello(h) => {
             assert_eq!(h.protocol_version, PROTOCOL_VERSION);
@@ -142,7 +143,7 @@ notice = {{ id = -123456, desc = "测试提醒群" }}
         })
     });
 
-    match read_non_log_frame(&mut stdout) {
+    match read_non_log_frame(&mut stdout, &mut logs) {
         PluginToHost::SendMessage { req_id, message } => {
             assert_eq!(message.room_id, -123456);
             assert_eq!(message.text.as_deref(), Some("hello from smoke"));
@@ -157,6 +158,15 @@ notice = {{ id = -123456, desc = "测试提醒群" }}
         }
         other => panic!("expected send_message from HTTP /v1/send, got: {other:?}"),
     }
+
+    assert!(
+        logs.iter().any(|msg| {
+            msg.contains(&format!("HTTP server started on 127.0.0.1:{port}\n"))
+                && msg.contains("queue_capacity=")
+                && msg.contains("\n  notice: -123456 (测试提醒群)")
+        }),
+        "expected single multiline startup log with vertical room list, got: {logs:?}"
+    );
 
     let (http_status, http_body) = http_thread.join().unwrap();
     assert_eq!(http_status, reqwest::StatusCode::OK);
@@ -182,7 +192,7 @@ notice = {{ id = -123456, desc = "测试提醒群" }}
     writeln!(stdin, "{}", serde_json::to_string(&cmd).unwrap()).unwrap();
     stdin.flush().unwrap();
 
-    match read_non_log_frame(&mut stdout) {
+    match read_non_log_frame(&mut stdout, &mut logs) {
         PluginToHost::SendMessage { req_id, message } => {
             assert_eq!(message.room_id, -123456);
             assert_eq!(message.reply_to.as_deref(), Some("m1"));

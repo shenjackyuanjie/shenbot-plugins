@@ -1,4 +1,5 @@
 //! Codex ICA 外部进程插件入口。stdout 专用于 NDJSON，日志通过宿主 Log API 发送。
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use std::{
     collections::HashMap,

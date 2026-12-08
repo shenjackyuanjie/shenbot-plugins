@@ -1,4 +1,5 @@
 //! Noticer ICA 外部进程插件入口。stdout 专用于 NDJSON，日志通过宿主 Log API 发送。
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use std::{
     path::PathBuf,
@@ -111,8 +112,18 @@ impl NoticerPlugin {
             worker_handle,
         });
 
+        let rooms_summary = if self.config.rooms.is_empty() {
+            "  (no rooms configured)".to_owned()
+        } else {
+            self.config
+                .rooms
+                .iter()
+                .map(|(name, entry)| format!("  {name}: {} ({})", entry.id, entry.desc))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         tracing::info!(
-            "HTTP server started on {} (queue_capacity={} send_timeout={}s retry={}x/{}s auth={} direct={} rooms={})",
+            "HTTP server started on {}\nqueue_capacity={} send_timeout={}s retry={}x/{}s auth={} direct={} rooms={}\n{}",
             bind_addr,
             self.config.queue_capacity,
             self.config.send_timeout_seconds,
@@ -129,14 +140,8 @@ impl NoticerPlugin {
                 "enabled"
             },
             self.config.rooms.len(),
+            rooms_summary,
         );
-        if self.config.rooms.is_empty() {
-            tracing::info!("  (no rooms configured)");
-        } else {
-            for (name, entry) in &self.config.rooms {
-                tracing::info!("  {name}: {} ({})", entry.id, entry.desc);
-            }
-        }
     }
 
     async fn stop_services(&self, grace_ms: u64) {
