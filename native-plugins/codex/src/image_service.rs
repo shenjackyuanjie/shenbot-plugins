@@ -1,0 +1,1177 @@
+//! QQ 生图任务的编排：审核、润色、预览确认、生成与原群回图。
+
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+
+use chrono::FixedOffset;
+use ica_ext_sdk::{HostClient, Image as ExtImage, NewMessage, SendMessage};
+use reqwest::Client;
+use serde_json::{Map, Value};
+use tokio::sync::{Mutex, Notify};
+use uuid::Uuid;
+
+use crate::{
+    archive::{Archive, ArchiveError, MAX_REFERENCES, Scope},
+    config::{ExecutionConfig, Settings},
+    error_messages::{format_provider_error, format_transport_error},
+    providers::{
+        Call, ProviderError, codex_call, deepseek_call, openai_image_call, openai_text_call,
+    },
+    quota::{Login, QueryError, read_login},
+    transport::TransportError,
+};
+
+pub const MAX_PROMPT_CHARS: usize = 2000;
+const MAX_REPLY_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_REFERENCE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+pub const IMAGE_QUALITIES: &[&str] = &["auto", "low", "medium", "high", "xhigh", "max"];
+pub const IMAGE_BACKGROUNDS: &[&str] = &["auto", "transparent", "opaque"];
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ImageError(pub String);
+
+impl ImageError {
+    pub fn msg(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl From<ArchiveError> for ImageError {
+    fn from(value: ArchiveError) -> Self {
+        Self(value.0)
+    }
+}
+
+impl From<QueryError> for ImageError {
+    fn from(value: QueryError) -> Self {
+        Self(value.message)
+    }
+}
+
+#[derive(Default)]
+struct SlotsInner {
+    running: usize,
+    waiting: usize,
+    closed: bool,
+}
+
+/// 限制同时执行的收费生成；满员排队，队列满则拒绝，插件卸载时唤醒等待者按取消处理。
+pub struct GenerationSlots {
+    concurrency: usize,
+    max_waiting: usize,
+    inner: Mutex<SlotsInner>,
+    notify: Notify,
+}
+
+pub enum SlotAcquire {
+    Acquired(SlotGuard),
+    QueueFull,
+    Closed,
+}
+
+pub struct SlotGuard {
+    slots: Arc<GenerationSlots>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        let slots = self.slots.clone();
+        tokio::spawn(async move {
+            let mut guard = slots.inner.lock().await;
+            guard.running = guard.running.saturating_sub(1);
+            slots.notify.notify_one();
+        });
+    }
+}
+
+impl GenerationSlots {
+    pub fn new(concurrency: usize, max_waiting: usize) -> Arc<Self> {
+        Arc::new(Self {
+            concurrency,
+            max_waiting,
+            inner: Mutex::new(SlotsInner::default()),
+            notify: Notify::new(),
+        })
+    }
+
+    pub async fn snapshot(&self) -> (usize, usize) {
+        let guard = self.inner.lock().await;
+        (guard.running, guard.waiting)
+    }
+
+    pub async fn acquire(self: &Arc<Self>) -> SlotAcquire {
+        let mut guard = self.inner.lock().await;
+        if guard.closed {
+            return SlotAcquire::Closed;
+        }
+        if guard.running < self.concurrency {
+            guard.running += 1;
+            return SlotAcquire::Acquired(SlotGuard {
+                slots: self.clone(),
+            });
+        }
+        if guard.waiting >= self.max_waiting {
+            return SlotAcquire::QueueFull;
+        }
+        guard.waiting += 1;
+        while guard.running >= self.concurrency && !guard.closed {
+            drop(guard);
+            self.notify.notified().await;
+            guard = self.inner.lock().await;
+        }
+        guard.waiting = guard.waiting.saturating_sub(1);
+        if guard.closed {
+            return SlotAcquire::Closed;
+        }
+        guard.running += 1;
+        SlotAcquire::Acquired(SlotGuard {
+            slots: self.clone(),
+        })
+    }
+
+    pub async fn close(&self) {
+        let mut guard = self.inner.lock().await;
+        guard.closed = true;
+        self.notify.notify_waiters();
+    }
+}
+
+pub fn select_image_model(
+    execution: &Value,
+    params: &BTreeMap<String, String>,
+) -> Result<(Value, BTreeMap<String, String>), ImageError> {
+    let mut next_params = params.clone();
+    let mut next_exec = execution.clone();
+    if let Some(model) = next_params.remove("model") {
+        if !matches!(model.as_str(), "flare" | "sunburst") {
+            return Err(ImageError::msg("模型可选：flare/sunburst。"));
+        }
+        if let Some(obj) = next_exec.as_object_mut() {
+            obj.insert(
+                "image_model".into(),
+                Value::String(format!("gpt-image-2.6-{model}")),
+            );
+        }
+    }
+    Ok((next_exec, next_params))
+}
+
+pub fn check_backend_params(
+    execution: &Value,
+    params: &BTreeMap<String, String>,
+) -> Result<(), ImageError> {
+    let model = execution
+        .get("image_model")
+        .and_then(Value::as_str)
+        .unwrap_or("gpt-image-2.5-flare");
+    if !matches!(
+        model,
+        "gpt-image-2.6-flare"
+            | "gpt-image-2.6-sunburst"
+            | "gpt-image-2.5-flare"
+            | "gpt-image-2.5-flare-2026-09-08"
+            | "gpt-image-2.5-sunburst"
+            | "gpt-image-2.5-sunburst-2026-09-08"
+    ) {
+        return Err(ImageError::msg(
+            "当前配置的模型不受支持，请改用 GPT Image 2.6 Flare/Sunburst 后重新发起。",
+        ));
+    }
+    let quality = params.get("quality").map(String::as_str).unwrap_or("auto");
+    if !IMAGE_QUALITIES.contains(&quality) {
+        return Err(ImageError::msg(format!(
+            "质量可选：{}。",
+            IMAGE_QUALITIES.join("/")
+        )));
+    }
+    if execution.get("image_backend").and_then(Value::as_str) != Some("openai") {
+        return Ok(());
+    }
+    let size = params.get("size").map(String::as_str).unwrap_or("auto");
+    if size != "auto" {
+        let valid_mult16 = size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+            .is_some_and(|(w, h)| w % 16 == 0 && h % 16 == 0);
+        if !valid_mult16 {
+            return Err(ImageError::msg(
+                "OpenAI API 模式的尺寸宽高需能被 16 整除，例如 1024x1536。",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn backend_label(config: &Value) -> String {
+    let model = config
+        .get("image_model")
+        .and_then(Value::as_str)
+        .unwrap_or("gpt-image-2.5-flare");
+    if config.get("image_backend").and_then(Value::as_str) == Some("openai") {
+        format!("OpenAI API（独立计费） / {model}")
+    } else {
+        format!("Codex 订阅 / 请求模型 {model}")
+    }
+}
+
+fn params_map_from_value(value: &Value) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(obj) = value.as_object() {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                map.insert(k.clone(), s.to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn params_value_from_map(map: &BTreeMap<String, String>) -> Value {
+    let mut obj = Map::new();
+    for (k, v) in map {
+        obj.insert(k.clone(), Value::String(v.clone()));
+    }
+    Value::Object(obj)
+}
+
+async fn download_image(url: &str) -> Result<Vec<u8>, ImageError> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| ImageError::msg("下载引用图片失败，请稍后重试。"))?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| ImageError::msg("下载引用图片失败，请稍后重试。"))?;
+    if resp.status().as_u16() != 200 {
+        return Err(ImageError::msg("下载引用图片失败，请重新发送。"));
+    }
+    if let Some(len) = resp.content_length()
+        && len > MAX_REPLY_IMAGE_BYTES as u64
+    {
+        return Err(ImageError::msg("参考图太大了，单张请控制在 8MB 以内。"));
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| ImageError::msg("下载引用图片失败，请稍后重试。"))?
+    {
+        if data.len() + chunk.len() > MAX_REPLY_IMAGE_BYTES {
+            return Err(ImageError::msg("参考图太大了，单张请控制在 8MB 以内。"));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    if data.is_empty() {
+        return Err(ImageError::msg("引用的图片为空，请重新发送。"));
+    }
+    Ok(data)
+}
+
+pub async fn reference_images(
+    host: &HostClient,
+    msg: &NewMessage,
+) -> Result<Vec<Vec<u8>>, ImageError> {
+    let Some(reply) = msg.reply_to.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let images: Vec<_> = reply
+        .files
+        .iter()
+        .filter(|f| f.file_type.starts_with("image/"))
+        .collect();
+    if images.is_empty() {
+        if !reply.files.is_empty() {
+            return Err(ImageError::msg("引用的消息里没有可编辑的图片。"));
+        }
+        return Ok(Vec::new());
+    }
+    if images.len() > MAX_REFERENCES {
+        return Err(ImageError::msg(format!(
+            "一次最多引用 {MAX_REFERENCES} 张图片。"
+        )));
+    }
+
+    let mut collected = Vec::with_capacity(images.len());
+    let mut total = 0usize;
+    for item in images {
+        let url = if !item.url.is_empty() {
+            item.url.clone()
+        } else {
+            let Some(fid) = item.fid.as_deref().filter(|s| !s.is_empty()) else {
+                return Err(ImageError::msg("无法读取引用图片，请重新发送。"));
+            };
+            host.get_nt_pic_url(fid)
+                .await
+                .map_err(|_| ImageError::msg("无法从 QQ 取回引用图片，请重新发送。"))?
+        };
+        let bytes = download_image(&url).await?;
+        total += bytes.len();
+        if total > MAX_REFERENCE_TOTAL_BYTES {
+            return Err(ImageError::msg(
+                "引用图片总量过大，请减少数量或压缩后重试。",
+            ));
+        }
+        collected.push(bytes);
+    }
+    Ok(collected)
+}
+
+#[derive(Clone)]
+pub struct ImageService {
+    settings: Arc<Settings>,
+    account: Option<i64>,
+    admins: Vec<i64>,
+    archive: Arc<tokio::sync::Mutex<Option<Archive>>>,
+}
+
+impl ImageService {
+    pub fn new(settings: Arc<Settings>, account: Option<i64>, admins: Vec<i64>) -> Self {
+        Self {
+            settings,
+            account,
+            admins,
+            archive: Arc::new(tokio::sync::Mutex::new(None)),
+        }
+    }
+
+    async fn archive(&self) -> Result<Archive, ImageError> {
+        let mut guard = self.archive.lock().await;
+        if let Some(arch) = guard.as_ref() {
+            return Ok(arch.clone());
+        }
+        if self.settings.pg_connection.trim().is_empty() {
+            return Err(ImageError::msg(
+                "尚未配置 PostgreSQL 连接，生图功能不可用。",
+            ));
+        }
+        let arch = Archive::new(&self.settings.pg_connection, "codex")?;
+        arch.initialize().await?;
+        *guard = Some(arch.clone());
+        Ok(arch)
+    }
+
+    fn owner(&self, msg: &NewMessage) -> Result<(i64, i64, i64), ImageError> {
+        let account = self
+            .account
+            .filter(|id| *id > 0)
+            .ok_or_else(|| ImageError::msg("当前连接缺少可用机器人账号。"))?;
+        Ok((account, msg.room_id, msg.sender_id))
+    }
+
+    fn scope(&self, msg: &NewMessage) -> Result<Scope, ImageError> {
+        let (account, room, sender) = self.owner(msg)?;
+        let delegated = msg.is_admin || self.admins.contains(&sender);
+        Ok((account, room, if delegated { None } else { Some(sender) }))
+    }
+
+    fn text_key(&self, execution: &Value) -> Result<String, ImageError> {
+        let backend = execution
+            .get("text_backend")
+            .and_then(Value::as_str)
+            .unwrap_or("deepseek");
+        let (key, name) = if backend == "openai" {
+            (&self.settings.openai_text_api_key, "openai_text_api_key")
+        } else {
+            (&self.settings.deepseek_api_key, "deepseek_api_key")
+        };
+        if key.is_empty() {
+            return Err(ImageError::msg(format!(
+                "尚未配置 {name}，提示词处理不可用。"
+            )));
+        }
+        Ok(key.clone())
+    }
+
+    async fn call_upstream(
+        &self,
+        archive: &Archive,
+        call: &Call,
+        job_id: Uuid,
+        stopped: &AtomicBool,
+    ) -> Result<(Uuid, crate::providers::Parsed), ImageFailure> {
+        let short = &job_id.to_string()[..8];
+        let started = Instant::now();
+        let request_id = archive
+            .begin_request(
+                Some(job_id),
+                &call.provider,
+                &call.stage,
+                &call.model,
+                &call.archive_payload,
+            )
+            .await
+            .map_err(ImageFailure::Archive)?;
+        tracing::info!(job = short, stage = %call.stage, model = %call.model, "request");
+
+        let result = match call.send(request_id, stopped).await {
+            Ok(res) => res,
+            Err(err) => {
+                let state = if err.code.ends_with("UNCERTAIN") {
+                    "unknown"
+                } else {
+                    "failed"
+                };
+                let _ = archive
+                    .finish_request(request_id, state, None, None, None, Some(err.code), None)
+                    .await;
+                tracing::warn!(
+                    job = short,
+                    stage = %call.stage,
+                    code = err.code,
+                    cost = format!("{:.1}s", started.elapsed().as_secs_f64()),
+                    "request failed"
+                );
+                return Err(ImageFailure::Transport(err));
+            }
+        };
+
+        let parsed = match call.parse(&result) {
+            Ok(p) => p,
+            Err(err) => {
+                let usage = result.body.as_ref().and_then(|b| b.get("usage"));
+                let _ = archive
+                    .finish_request(
+                        request_id,
+                        "failed",
+                        result.body.as_ref(),
+                        Some(result.status),
+                        result.request_id.as_deref(),
+                        Some(err.code),
+                        usage,
+                    )
+                    .await;
+                tracing::warn!(
+                    job = short,
+                    stage = %call.stage,
+                    http = result.status,
+                    code = err.code,
+                    cost = format!("{:.1}s", started.elapsed().as_secs_f64()),
+                    "request rejected"
+                );
+                return Err(ImageFailure::Provider(err));
+            }
+        };
+
+        let usage = result.body.as_ref().and_then(|b| b.get("usage"));
+        archive
+            .finish_request(
+                request_id,
+                "succeeded",
+                Some(&parsed.value),
+                Some(result.status),
+                result.request_id.as_deref(),
+                None,
+                usage,
+            )
+            .await
+            .map_err(ImageFailure::Archive)?;
+        for (role, data) in &parsed.images {
+            archive
+                .put_image(job_id, role, data, Some(request_id), 0)
+                .await
+                .map_err(ImageFailure::Archive)?;
+            tracing::info!(job = short, role = %role, bytes = data.len(), "image stored");
+        }
+        tracing::info!(
+            job = short,
+            stage = %call.stage,
+            http = result.status,
+            cost = format!("{:.1}s", started.elapsed().as_secs_f64()),
+            "request ok"
+        );
+        Ok((request_id, parsed))
+    }
+
+    pub async fn create(
+        &self,
+        host: &HostClient,
+        msg: &NewMessage,
+        prompt: &str,
+        direct: bool,
+        params: &BTreeMap<String, String>,
+    ) -> Result<String, ImageError> {
+        let prompt = prompt.trim();
+        let chars = prompt.chars().count();
+        if chars == 0 || chars > MAX_PROMPT_CHARS {
+            return Err(ImageError::msg(format!(
+                "图片描述需为 1–{MAX_PROMPT_CHARS} 字。"
+            )));
+        }
+        let exec_cfg: ExecutionConfig = self.settings.execution_config();
+        let exec_val = serde_json::to_value(&exec_cfg).unwrap();
+        let (execution, extra_params) = select_image_model(&exec_val, params)?;
+        self.text_key(&execution)?;
+        if execution.get("image_backend").and_then(Value::as_str) == Some("openai")
+            && self.settings.openai_image_api_key.is_empty()
+        {
+            return Err(ImageError::msg(
+                "尚未配置 openai_image_api_key，生图功能不可用。",
+            ));
+        }
+
+        let images = reference_images(host, msg).await?;
+        let archive = self.archive().await?;
+        let mut merged_params = BTreeMap::from([
+            ("size".to_owned(), "auto".to_owned()),
+            ("quality".to_owned(), "auto".to_owned()),
+            ("background".to_owned(), "auto".to_owned()),
+        ]);
+        merged_params.extend(extra_params);
+        check_backend_params(&execution, &merged_params)?;
+
+        let owner = self.owner(msg)?;
+        let job_id = archive
+            .create_job(
+                owner,
+                &msg.msg_id,
+                prompt,
+                &params_value_from_map(&merged_params),
+                Some(&execution),
+            )
+            .await?;
+        let short = &job_id.to_string()[..8];
+        tracing::info!(job = short, chars, references = images.len(), "create");
+        for (pos, data) in images.iter().enumerate() {
+            archive
+                .put_image(job_id, "reference", data, None, pos as i32)
+                .await?;
+        }
+        self.review(
+            &archive,
+            job_id,
+            prompt,
+            &images,
+            direct,
+            &merged_params,
+            &execution,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn review(
+        &self,
+        archive: &Archive,
+        job_id: Uuid,
+        prompt: &str,
+        images: &[Vec<u8>],
+        direct: bool,
+        params: &BTreeMap<String, String>,
+        execution: &Value,
+    ) -> Result<String, ImageError> {
+        let short = &job_id.to_string()[..8];
+        let stopped = AtomicBool::new(false);
+
+        let build_review_call =
+            |stage: &str, content: &str, original: Option<&str>| -> Result<Call, ProviderError> {
+                let text_key = self
+                    .text_key(execution)
+                    .map_err(|_| ProviderError::simple("INVALID_CREDENTIAL"))?;
+                let text_backend = execution
+                    .get("text_backend")
+                    .and_then(Value::as_str)
+                    .unwrap_or("deepseek");
+                if text_backend == "openai" {
+                    openai_text_call(
+                        execution
+                            .get("text_base_url")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&self.settings.openai_base_url),
+                        &text_key,
+                        execution
+                            .get("text_model")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&self.settings.openai_text_model),
+                        stage,
+                        content,
+                        original,
+                        images,
+                        execution
+                            .get("text_reasoning_effort")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&self.settings.openai_reasoning_effort),
+                        &self.settings.openai_proxy,
+                    )
+                } else {
+                    deepseek_call(
+                        execution
+                            .get("text_base_url")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&self.settings.deepseek_base_url),
+                        &text_key,
+                        execution
+                            .get("text_model")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&self.settings.deepseek_model),
+                        stage,
+                        content,
+                        original,
+                        images,
+                    )
+                }
+            };
+
+        let run_step = |stage: &'static str, content: &str, original: Option<&str>| {
+            let call_res = build_review_call(stage, content, original);
+            let stopped_ref = &stopped;
+            async move {
+                let call = call_res.map_err(ImageFailure::Provider)?;
+                self.call_upstream(archive, &call, job_id, stopped_ref)
+                    .await
+            }
+        };
+
+        let outcome: Result<(String, Uuid, Option<Uuid>), ImageFailure> = async {
+            let (pre_id, pre_parsed) = run_step("pre_review", prompt, None).await?;
+            let decision = pre_parsed
+                .value
+                .get("decision")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let reason = pre_parsed
+                .value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            tracing::info!(job = short, decision, "pre_review");
+            if decision != "pass" {
+                let _ = archive.finish_job(job_id, "blocked").await;
+                tracing::warn!(job = short, stage = "pre_review", "blocked");
+                return Err(ImageFailure::User(format!(
+                    "内容未通过 NSFW 审核：{reason}"
+                )));
+            }
+            if direct {
+                tracing::info!(job = short, "direct");
+                return Ok((prompt.to_owned(), pre_id, None));
+            }
+            let (_, rewritten) = run_step("rewrite", prompt, None).await?;
+            let final_prompt = rewritten
+                .value
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            tracing::info!(job = short, chars = final_prompt.chars().count(), "rewrite");
+            let (post_id, post_parsed) =
+                run_step("post_review", &final_prompt, Some(prompt)).await?;
+            let post_dec = post_parsed
+                .value
+                .get("decision")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let post_reason = post_parsed
+                .value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            tracing::info!(job = short, decision = post_dec, "post_review");
+            if post_dec != "pass" {
+                let _ = archive.finish_job(job_id, "blocked").await;
+                tracing::warn!(job = short, stage = "post_review", "blocked");
+                return Err(ImageFailure::User(format!(
+                    "润色结果未通过 NSFW 审核：{post_reason}"
+                )));
+            }
+            Ok((final_prompt, pre_id, Some(post_id)))
+        }
+        .await;
+
+        let (final_prompt, pre_id, post_id) = match outcome {
+            Ok(v) => v,
+            Err(ImageFailure::User(msg)) => return Err(ImageError::msg(msg)),
+            Err(ImageFailure::Archive(e)) => return Err(ImageError::from(e)),
+            Err(ImageFailure::Provider(err)) => {
+                let _ = archive.finish_job(job_id, "failed").await;
+                tracing::warn!(job = short, code = err.code, "review failed");
+                return Err(ImageError::msg(format!(
+                    "任务 {short} 的提示词处理失败\n{}\n可用 /codex status {short} 查看记录。",
+                    format_provider_error(&err)
+                )));
+            }
+            Err(ImageFailure::Transport(err)) => {
+                let _ = archive.finish_job(job_id, "failed").await;
+                tracing::warn!(job = short, code = err.code, "review failed");
+                return Err(ImageError::msg(format!(
+                    "任务 {short} 的提示词处理失败\n{}\n可用 /codex status {short} 查看记录。",
+                    format_transport_error(err.code)
+                )));
+            }
+        };
+
+        archive
+            .prepare_draft(job_id, &final_prompt, pre_id, post_id)
+            .await?;
+        tracing::info!(job = short, "draft ready");
+        let head = if direct {
+            "模式：直接生成（按你的原始描述）\n".to_owned()
+        } else {
+            format!("模式：润色\n提示词：{final_prompt}\n")
+        };
+        let size = params.get("size").map(String::as_str).unwrap_or("auto");
+        let quality = params.get("quality").map(String::as_str).unwrap_or("auto");
+        let background = params
+            .get("background")
+            .map(String::as_str)
+            .unwrap_or("auto");
+        Ok(format!(
+            "任务 {short} 待确认\n\
+             后端：{}\n\
+             {head}\
+             参数：尺寸 {size} / 质量 {quality} / 背景 {background}\n\
+             回复 /codex confirm 开始生成、/codex cancel 取消、/codex set --quality high 调参数。\n\
+             引用带图片的消息发 /codex attach 可以追加参考图；需要指定任务时带上开头的编号。\n\
+             10 分钟内有效。",
+            backend_label(execution)
+        ))
+    }
+
+    pub async fn attach(
+        &self,
+        host: &HostClient,
+        msg: &NewMessage,
+        prefix: Option<&str>,
+    ) -> Result<String, ImageError> {
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        let job = archive.resolve_job(prefix, owner).await?;
+        self.text_key(&job.execution_config)?;
+        let images = reference_images(host, msg).await?;
+        if images.is_empty() {
+            return Err(ImageError::msg("请引用带图片的消息再执行 attach。"));
+        }
+        let total = archive.append_references(job.id, owner, &images).await?;
+        let merged = archive.images(job.id, "reference").await?;
+        let short = &job.id.to_string()[..8];
+        tracing::info!(
+            job = short,
+            added = images.len(),
+            total,
+            "references appended"
+        );
+        let direct = !archive.has_stage(job.id, "rewrite").await?;
+        let mut params = BTreeMap::from([
+            ("size".to_owned(), "auto".to_owned()),
+            ("quality".to_owned(), "auto".to_owned()),
+            ("background".to_owned(), "auto".to_owned()),
+        ]);
+        params.extend(params_map_from_value(&job.image_params));
+        self.review(
+            &archive,
+            job.id,
+            &job.original_prompt,
+            &merged,
+            direct,
+            &params,
+            &job.execution_config,
+        )
+        .await
+    }
+
+    pub async fn set_params(
+        &self,
+        msg: &NewMessage,
+        prefix: Option<&str>,
+        params: &BTreeMap<String, String>,
+    ) -> Result<String, ImageError> {
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        let job = archive.resolve_job(prefix, owner).await?;
+        let short = &job.id.to_string()[..8];
+        let selected_model = params.contains_key("model");
+        let (execution, clean_params) = select_image_model(&job.execution_config, params)?;
+        let mut check_map = params_map_from_value(&job.image_params);
+        check_map.extend(clean_params.clone());
+        check_backend_params(&execution, &check_map)?;
+
+        let model_override = if selected_model {
+            execution.get("image_model").and_then(Value::as_str)
+        } else {
+            None
+        };
+        let (updated_params, updated_exec) = archive
+            .update_image_params(
+                job.id,
+                owner,
+                &params_value_from_map(&clean_params),
+                model_override,
+            )
+            .await?;
+        let merged = params_map_from_value(&updated_params);
+        let keys: Vec<&str> = clean_params.keys().map(String::as_str).collect();
+        tracing::info!(job = short, keys = keys.join(","), "params updated");
+        Ok(format!(
+            "任务 {short} 参数已更新：尺寸 {} / 质量 {} / 背景 {}。\n\
+             后端：{}\n\
+             发送 /codex image confirm {short} 开始生成。",
+            merged.get("size").map(String::as_str).unwrap_or("auto"),
+            merged.get("quality").map(String::as_str).unwrap_or("auto"),
+            merged
+                .get("background")
+                .map(String::as_str)
+                .unwrap_or("auto"),
+            backend_label(&updated_exec)
+        ))
+    }
+
+    pub async fn confirm(
+        &self,
+        host: &HostClient,
+        msg: &NewMessage,
+        prefix: Option<&str>,
+        retry: bool,
+    ) -> Result<(), ImageError> {
+        if retry && prefix.is_none() {
+            return Err(ImageError::msg(
+                "重试请指定任务：/codex retry <8 位任务编号>。",
+            ));
+        }
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        let job = archive.resolve_job(prefix, owner).await?;
+        let short = &job.id.to_string()[..8];
+        let params_map = params_map_from_value(&job.image_params);
+        check_backend_params(&job.execution_config, &params_map)?;
+
+        let image_backend = job
+            .execution_config
+            .get("image_backend")
+            .and_then(Value::as_str)
+            .unwrap_or("codex");
+        let login: Option<Login> = if image_backend == "openai" {
+            if self.settings.openai_image_api_key.is_empty() {
+                return Err(ImageError::msg(
+                    "尚未配置 openai_image_api_key，请在配置里填写后再确认。",
+                ));
+            }
+            None
+        } else {
+            Some(read_login(&self.settings)?)
+        };
+
+        let claimed = if retry {
+            archive
+                .claim_retry(job.id, owner, &msg.msg_id, Some(msg.sender_id))
+                .await?
+        } else {
+            archive.claim_confirmation(job.id, owner).await?
+        };
+        let delegated = claimed.sender_id != msg.sender_id;
+        let forced = retry && claimed.forced_retry;
+        let params = params_map_from_value(&claimed.image_params);
+        let images = archive.images(claimed.id, "reference").await?;
+        tracing::info!(
+            job = short,
+            references = images.len(),
+            forced,
+            mode = if retry { "retry" } else { "confirmed" },
+            "starting generation"
+        );
+
+        let prefix_tag = if forced {
+            "管理员强制重试："
+        } else if delegated {
+            "管理员代办："
+        } else {
+            ""
+        };
+        let action_word = if retry {
+            "已开始重试（会再次消耗生成额度）"
+        } else {
+            "已确认"
+        };
+        let receipt = format!(
+            "{prefix_tag}任务 {short} {action_word}，正在生成图片，通常需要 1–2 分钟。\n后端：{}",
+            backend_label(&claimed.execution_config)
+        );
+        if let Err(err) = send_reply_text(host, msg, receipt).await {
+            tracing::info!(job = short, %err, "receipt not accepted");
+        }
+
+        let reviewed_prompt = claimed
+            .reviewed_prompt
+            .as_deref()
+            .unwrap_or(&claimed.original_prompt);
+        let model = claimed
+            .execution_config
+            .get("image_model")
+            .and_then(Value::as_str)
+            .unwrap_or("gpt-image-2.5-flare");
+        let size = params.get("size").map(String::as_str).unwrap_or("auto");
+        let quality = params.get("quality").map(String::as_str).unwrap_or("auto");
+        let background = params
+            .get("background")
+            .map(String::as_str)
+            .unwrap_or("auto");
+
+        let call = if claimed
+            .execution_config
+            .get("image_backend")
+            .and_then(Value::as_str)
+            == Some("openai")
+        {
+            openai_image_call(
+                reviewed_prompt,
+                &self.settings.openai_image_api_key,
+                model,
+                claimed
+                    .execution_config
+                    .get("image_base_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&self.settings.openai_base_url),
+                &images,
+                size,
+                quality,
+                background,
+                &self.settings.openai_proxy,
+            )
+        } else {
+            let l = login.as_ref().unwrap();
+            codex_call(
+                reviewed_prompt,
+                &l.access,
+                &l.account_id,
+                model,
+                &images,
+                size,
+                quality,
+                background,
+            )
+        };
+
+        let call = match call {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = archive.finish_job(claimed.id, "failed").await;
+                return Err(ImageError::msg(format!(
+                    "任务 {short} 生成失败\n{}\n请修正配置或参数后重新发起。",
+                    format_provider_error(&err)
+                )));
+            }
+        };
+
+        let started = Instant::now();
+        let stopped = AtomicBool::new(false);
+        let gen_result = self
+            .call_upstream(&archive, &call, claimed.id, &stopped)
+            .await;
+        let generation_time = format!("{:.1}s", started.elapsed().as_secs_f64());
+
+        if let Err(err) = gen_result {
+            let (code, http_status, detail) = match &err {
+                ImageFailure::Provider(p) => (p.code, p.http_status, format_provider_error(p)),
+                ImageFailure::Transport(t) => (t.code, None, format_transport_error(t.code)),
+                ImageFailure::Archive(a) => {
+                    let _ = archive.finish_job(claimed.id, "failed").await;
+                    return Err(ImageError::from(ArchiveError::msg(a.0.clone())));
+                }
+                ImageFailure::User(u) => ("USER_ERROR", None, u.clone()),
+            };
+            let state = if code == "CONTENT_REJECTED" {
+                "blocked"
+            } else if code.contains("UNCERTAIN") {
+                "unknown"
+            } else {
+                "failed"
+            };
+            let _ = archive.finish_job(claimed.id, state).await;
+            tracing::warn!(job = short, state, code, "generate failed");
+            let header = format!("任务 {short} 生成失败\n{detail}");
+            if code == "CONTENT_REJECTED" {
+                return Err(ImageError::msg(format!(
+                    "{header}\n管理员可发送 /codex retry {short} 强制重试（会再次消耗额度）。"
+                )));
+            }
+            if http_status.is_some_and(|s| (400..=599).contains(&s)) {
+                return Err(ImageError::msg(format!(
+                    "{header}\n发送 /codex retry {short} 可按原内容重试（会再次消耗额度）。"
+                )));
+            }
+            if code.starts_with("INVALID_") {
+                return Err(ImageError::msg(format!(
+                    "{header}\n请修正配置或参数后重新发起。"
+                )));
+            }
+            return Err(ImageError::msg(format!(
+                "{header}\n请用 /codex status {short} 查看任务记录。"
+            )));
+        }
+
+        if !archive.finish_job(claimed.id, "succeeded").await? {
+            tracing::info!(job = short, "generation stopped");
+            return Ok(());
+        }
+        let Some(data) = archive.image(claimed.id, "original").await? else {
+            tracing::warn!(job = short, "image missing");
+            return Err(ImageError::msg(
+                "生成已完成但未取到图片存档，请检查数据库。",
+            ));
+        };
+        tracing::info!(job = short, bytes = data.len(), cost = %generation_time, "generated");
+        send_reply_png(
+            host,
+            msg,
+            format!("已生成图片，用时 {generation_time}"),
+            &data,
+        )
+        .await?;
+        tracing::info!(job = short, "delivered");
+        Ok(())
+    }
+
+    pub async fn status(
+        &self,
+        msg: &NewMessage,
+        prefix: Option<&str>,
+    ) -> Result<String, ImageError> {
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        if let Some(p) = prefix {
+            let job = archive.owned_job_by_prefix(p, owner).await?;
+            return Ok(format!(
+                "任务 {p} 当前状态：{}。\n后端：{}",
+                job.state,
+                backend_label(&job.execution_config)
+            ));
+        }
+        match archive.pending_job(owner).await {
+            Ok(job) => Ok(format!(
+                "待确认任务 {}，10 分钟内有效。\n后端：{}",
+                &job.id.to_string()[..8],
+                backend_label(&job.execution_config)
+            )),
+            Err(err) => {
+                let rows = archive.recent_jobs(owner, 5).await?;
+                if rows.is_empty() {
+                    return Ok(err.0);
+                }
+                let tz = FixedOffset::east_opt(8 * 3600).unwrap();
+                let mut lines = vec!["最近的任务（任务号：状态）：".to_owned()];
+                for row in rows {
+                    let local_ts = row.created_at.with_timezone(&tz).format("%m-%d %H:%M");
+                    lines.push(format!("{}：{}（{local_ts}）", row.short, row.state));
+                }
+                Ok(lines.join("\n"))
+            }
+        }
+    }
+
+    pub async fn cancel(
+        &self,
+        msg: &NewMessage,
+        prefix: Option<&str>,
+    ) -> Result<String, ImageError> {
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        let job = archive.resolve_job(prefix, owner).await?;
+        let short = &job.id.to_string()[..8];
+        archive.cancel(job.id, owner).await?;
+        tracing::info!(job = short, "cancelled");
+        Ok(format!("任务 {short} 已取消。"))
+    }
+}
+
+enum ImageFailure {
+    Provider(ProviderError),
+    Transport(TransportError),
+    Archive(ArchiveError),
+    User(String),
+}
+
+pub async fn send_reply_text(
+    host: &HostClient,
+    msg: &NewMessage,
+    text: String,
+) -> Result<(), ica_ext_sdk::SdkError> {
+    host.send_message(SendMessage {
+        room_id: msg.room_id,
+        reply_to: Some(msg.msg_id.clone()),
+        text: Some(text),
+        images: Vec::new(),
+    })
+    .await
+}
+
+async fn send_reply_png(
+    host: &HostClient,
+    msg: &NewMessage,
+    text: String,
+    png_bytes: &[u8],
+) -> Result<(), ImageError> {
+    // 优先写临时文件传绝对路径，避免超 ~11 MiB 的 PNG Base64 撞上 16 MiB NDJSON 单行上限。
+    let path = std::env::temp_dir().join(format!(
+        "codex-ext-{}-{}.png",
+        std::process::id(),
+        Uuid::new_v4()
+    ));
+    tokio::fs::write(&path, png_bytes)
+        .await
+        .map_err(|_| ImageError::msg("写入临时生图文件失败，无法发送图片。"))?;
+
+    struct TempCleanup(PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = TempCleanup(path.clone());
+
+    host.send_message(SendMessage {
+        room_id: msg.room_id,
+        reply_to: Some(msg.msg_id.clone()),
+        text: Some(text),
+        images: vec![ExtImage {
+            path: Some(path),
+            base64: None,
+            mime: "image/png".into(),
+            as_sticker: false,
+        }],
+    })
+    .await
+    .map_err(|err| {
+        tracing::warn!(%err, "codex：发送生成图片失败");
+        ImageError::msg("图片已生成但发送到 QQ 失败，可用 /codex status 查看记录。")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn backend_params_require_mod16_for_openai_and_reject_old_models() {
+        let openai_exec = json!({
+            "image_backend": "openai",
+            "image_model": "gpt-image-2.6-flare"
+        });
+        assert!(
+            check_backend_params(
+                &openai_exec,
+                &BTreeMap::from([("size".into(), "1024x1536".into())])
+            )
+            .is_ok()
+        );
+        assert!(
+            check_backend_params(
+                &openai_exec,
+                &BTreeMap::from([("size".into(), "1000x1024".into())])
+            )
+            .is_err()
+        );
+
+        let old_exec = json!({
+            "image_backend": "codex",
+            "image_model": "gpt-image-2"
+        });
+        assert!(check_backend_params(&old_exec, &BTreeMap::new()).is_err());
+    }
+}

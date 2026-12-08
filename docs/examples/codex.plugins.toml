@@ -4,8 +4,8 @@
 enabled = true
 
 # 指向 release 产物；宿主会在 shadow_dir 下生成运行副本。
-binary = 'D:\githubs\ica\codex-ext\target\release\codex-ext.exe'
-working_dir = 'D:\githubs\ica\codex-ext'
+binary = 'D:\githubs\ica\ica-plugin\native-plugins\target\release\codex-ext.exe'
+working_dir = 'D:\githubs\ica\ica-plugin\native-plugins'
 
 # 配置文件兼容原 Python 插件的 [main] 结构（例如指向本地 config/codex.toml）。
 args = ["--config", 'D:\githubs\ica\ica-plugin\config\codex.toml']

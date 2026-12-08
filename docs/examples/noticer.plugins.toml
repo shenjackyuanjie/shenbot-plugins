@@ -1,0 +1,17 @@
+# 真机验收时复制本文件到插件目录并命名为 noticer.plugins.toml。
+# 注意：只要 plugins/ 下存在 noticer.plugins.toml（即使 enabled = false），
+# 宿主都会保留 noticer ID 并跳过同名 Python 插件 noticer.py。
+enabled = true
+
+# 指向 release 产物；宿主会在 shadow_dir 下生成运行副本。
+binary = 'D:\githubs\ica\ica-plugin\native-plugins\target\release\noticer-ext.exe'
+working_dir = 'D:\githubs\ica\ica-plugin\native-plugins'
+
+# 配置文件兼容原 Python 插件的 [main] / [rooms] 结构（例如指向本地 config/noticer.toml）。
+args = ["--config", 'D:\githubs\ica\ica-plugin\config\noticer.toml']
+
+# 本地 HTTP 端口独占监听：热切时必须 serial，等待旧实例排空在途发送并释放端口后再启动新实例。
+reload_mode = "serial"
+drain_timeout_ms = 30000
+auto_restart = true
+allow_self_reload = false

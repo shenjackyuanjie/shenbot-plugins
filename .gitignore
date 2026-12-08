@@ -10,3 +10,9 @@ openai_api_key.toml
 .lh
 plugins/namerena_support/name_utils/tswn-cli
 plugins/namerena_support/name_utils/tswn-cli.exe
+
+# Rust 原生外部插件构建产物与本地日志
+native-plugins/target/
+native-plugins/**/*.rs.bk
+native-plugins/**/*.log
+!native-plugins/**/src/config.rs

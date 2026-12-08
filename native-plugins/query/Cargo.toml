@@ -1,0 +1,26 @@
+[package]
+name = "query-ext"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "ICA 外部进程插件：SimpleRockets 与鸿蒙应用市场信息查询"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+ext-common = { path = "../ext-common" }
+ica-ext-sdk = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

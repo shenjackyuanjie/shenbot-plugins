@@ -1,0 +1,17 @@
+# 复制本文件到插件目录并命名为 query.plugins.toml（文件名决定插件 ID = "query"）。
+# 启用后可替代原 Python 插件 sr_info.py 与 hm_market.py（如需停用旧 Python 插件，请移除或禁用对应 .py）。
+enabled = true
+
+# 指向 Cargo release 产物；宿主会在 shadow_dir 下生成运行副本。
+binary = 'D:\githubs\ica\ica-plugin\native-plugins\target\release\query-ext.exe'
+working_dir = 'D:\githubs\ica\ica-plugin\native-plugins'
+
+# 自动读取配置目录下的 sr_info.toml 与 hm_market.toml（缺省文件将回退内置默认 api_url）。
+# 如需单独覆盖，也可追加 --sr-config <path> 或 --hm-config <path>。
+args = ["--config-dir", 'D:\githubs\ica\ica-plugin\config']
+
+# 纯无状态 HTTP 查询插件：热切时新版立即接管，旧版排空在途请求后退场。
+reload_mode = "overlap"
+drain_timeout_ms = 15000
+auto_restart = true
+allow_self_reload = false
