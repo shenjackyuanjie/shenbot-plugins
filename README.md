@@ -4,9 +4,10 @@
 
 - [ica_typing.py](ica_typing.py)：ICA/Tailchat 消息、客户端和 hook 的类型声明。
 - [shenbot_api.py](shenbot_api.py)：Rust 内置模块 `shenbot_api` 的类型声明兼测试占位实现。
-- `plugins/*.py`：Bot 会发现并加载的插件。
+- `plugins/*.py`：Bot 会发现并加载的 Python 插件（当前保留 `base.py`、`status.py`、`bmcl.py`、`hyp_vote.py`、`namerena.py`、`score.py`）。
 - `plugins/*.py_disable`：明确停用的插件源码；不会被 Bot 扫描。
 - `plugins/<name>/`：插件共用的辅助包或资源，不作为独立插件加载。
+- `native-plugins/`：基于 `ica-ext-sdk` 的 Rust 原生外部进程插件 Cargo workspace（含公共日志层 `ext-common` 与 4 个原生二进制：`codex-ext`、`noticer-ext`、`admin-ext`、`query-ext`）。
 
 ## shenbot 0.9.6 / Socket.IO + oicq API 2.0.6
 
@@ -27,13 +28,30 @@
   Bot 连接。发送 `bool` 仅表示传输受理，不表示 QQ 最终成功；仅对真实有 ACK 的事件等待结果。
 - 本体主连接未接通 `reportRead/stopFetchingHistory`，oicq 的 `getPrivateFileUrl` 未实现。
   新通用 API 对这些已知不可达点提前报错；旧 `report_read` 保留兼容，不能当已读成功回执。
-- [bridge_query.py](plugins/bridge_query.py) 是实际管理员命令插件：`/bot-history [1-20]`、
+- [bridge_query.py](plugins/bridge_query.py_disable)（已并入原生外部插件 `admin-ext`）提供管理员命令：`/bot-history [1-20]`、
   `/bot-search <关键词>`、回复消息 `/bot-media`。只操作当前房间、输出限长纯文本摘要，
   不自动发送、不下载媒体、不逐条回放历史。历史首屏会触发本体未读/提及状态更新。
 
+## 原生外部插件（`native-plugins/`）
+
+配合 shenbot 0.9.8+ 外部进程插件体系，本仓库维护 `native-plugins/` Rust workspace（公共日志桥接库 `ext-common`，全部使用宿主结构化 Log API）：
+
+| 二进制 | 插件 ID | 替代的旧 Python 插件 | 清单模板 | 热切模式 |
+| --- | --- | --- | --- | --- |
+| `codex-ext` | `codex` | [codex.py_disable](plugins/codex.py_disable) | [codex.plugins.toml](docs/examples/codex.plugins.toml) | `overlap` |
+| `noticer-ext` | `noticer` | [noticer.py_disable](plugins/noticer.py_disable) | [noticer.plugins.toml](docs/examples/noticer.plugins.toml) | `serial` |
+| `admin-ext` | `admin` | [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable)、[sign.py_disable](plugins/sign.py_disable) | [admin.plugins.toml](docs/examples/admin.plugins.toml) | `serial` |
+| `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)、[hm_market.py_disable](plugins/hm_market.py_disable) | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
+
+构建方式：
+
+```powershell
+cargo build --release --manifest-path native-plugins/Cargo.toml
+```
+
 ## 插件文档
 
-- Codex 订阅与生图（旧 [codex.py](plugins/codex.py_disable) 已归档停用，现行使用原生外部插件 `codex-ext`）：指定群 `/codex check`，只读复用 DSH 当前账号，
+- Codex 订阅与生图（旧 [codex.py](plugins/codex.py_disable) 已归档停用，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，只读复用 DSH 当前账号，
   显示套餐、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
   额度上涨报告 reset，上次余额不为 0% 时附上“浪费了xx%额度😭”。
   配置和 DSH 离线/重启行为见 [使用说明](docs/codex.md)；原生外部插件清单模板见 [docs/examples/codex.plugins.toml](docs/examples/codex.plugins.toml)。

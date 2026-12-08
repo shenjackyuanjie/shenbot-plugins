@@ -1,5 +1,15 @@
 # 插件市场更新日志
 
+## 2026-12-08 新增 `native-plugins/` Rust workspace 并迁移 6 个 Python 插件至原生 ext
+
+- 新增 `native-plugins/` Cargo workspace（Rust 2024 / `ica-ext-sdk` 0.9.8），提取公共库 `ext-common`（`HostLogLayer` 启动缓冲 + 宿主结构化 Log API，零 stderr 双写）。
+- 将原独立仓库 `codex-ext` 迁入 [native-plugins/codex](native-plugins/codex/README.md) 并复用 `ext-common`，更新 [codex.plugins.toml 模板](docs/examples/codex.plugins.toml) 指向 `native-plugins/target/release/codex-ext.exe`。
+- 新增 3 个 Rust 原生外部进程插件及清单模板，保持既有 `config/*.toml` 与命令/协议行为兼容：
+  - `noticer-ext`（[noticer.plugins.toml](docs/examples/noticer.plugins.toml)）：替代 [noticer.py_disable](plugins/noticer.py_disable)，支持握手即就绪、全部 HTTP 路由与鉴权/幂等/多图校验、`reload_mode = "serial"` 优雅释放端口。
+  - `admin-ext`（[admin.plugins.toml](docs/examples/admin.plugins.toml)）：合并替代 [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable) 与 [sign.py_disable](plugins/sign.py_disable)。
+  - `query-ext`（[query.plugins.toml](docs/examples/query.plugins.toml)）：合并替代 [sr_info.py_disable](plugins/sr_info.py_disable) 与 [hm_market.py_disable](plugins/hm_market.py_disable)。
+- 将上述 6 个旧 Python 插件归档为 `*.py_disable`（保留 `base.py`、`status.py`、`bmcl.py`、`hyp_vote.py`、`namerena.py`、`score.py`）。
+
 ## 2026-12-05 停用旧 Python Codex 插件并切换 ext
 
 - [codex.py](plugins/codex.py_disable) 归档为 `.py_disable`，宿主不再扫描；现行切换为 Rust 原生外部插件 `codex-ext`（`reload_mode = "overlap"`、`drain_timeout_ms = 300000`），清单模板见 [codex.plugins.toml](docs/examples/codex.plugins.toml)。
