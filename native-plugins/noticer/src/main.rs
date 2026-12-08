@@ -111,37 +111,38 @@ impl NoticerPlugin {
             worker_handle,
         });
 
-        let rooms_summary = if self.config.rooms.is_empty() {
-            "  (no rooms configured)".to_owned()
+        let room_aliases = if self.config.rooms.is_empty() {
+            "none".to_owned()
         } else {
             self.config
                 .rooms
-                .iter()
-                .map(|(name, entry)| format!("  {name}: {} ({})", entry.id, entry.desc))
+                .keys()
+                .cloned()
                 .collect::<Vec<_>>()
-                .join("\n")
+                .join(",")
         };
 
         tracing::info!(
-            "HTTP server started on {}\n\
-             queue_capacity={} send_timeout={}s retry={}x/{}s auth={} direct={}\n\
-             {}",
-            bind_addr,
-            self.config.queue_capacity,
-            self.config.send_timeout_seconds,
-            self.config.retry_attempts,
-            self.config.retry_delay_seconds,
-            if self.config.auth_token.is_empty() {
+            addr = %bind_addr,
+            queue_capacity = self.config.queue_capacity,
+            send_timeout_s = self.config.send_timeout_seconds,
+            retry = %format!(
+                "{}x/{}s",
+                self.config.retry_attempts, self.config.retry_delay_seconds
+            ),
+            auth = if self.config.auth_token.is_empty() {
                 "disabled"
             } else {
                 "enabled"
             },
-            if self.config.direct_token.is_empty() {
+            direct = if self.config.direct_token.is_empty() {
                 "disabled"
             } else {
                 "enabled"
             },
-            rooms_summary,
+            rooms = self.config.rooms.len(),
+            room_aliases = %room_aliases,
+            "HTTP server started"
         );
     }
 

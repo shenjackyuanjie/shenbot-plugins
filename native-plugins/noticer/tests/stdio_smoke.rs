@@ -23,7 +23,11 @@ fn read_non_log_frame(stdout: &mut BufReader<std::process::ChildStdout>) -> Plug
         let n = stdout.read_line(&mut line).unwrap();
         assert!(n > 0, "noticer-ext stdout closed unexpectedly");
         let frame: PluginToHost = serde_json::from_str(line.trim_end()).unwrap();
-        if matches!(frame, PluginToHost::Log { .. }) {
+        if let PluginToHost::Log { message, .. } = &frame {
+            assert!(
+                !message.contains('\n') && !message.contains('\r'),
+                "log frame must be single-line, got: {message:?}"
+            );
             continue;
         }
         return frame;
