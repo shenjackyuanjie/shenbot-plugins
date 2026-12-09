@@ -41,7 +41,7 @@
 | `codex-ext` | `codex` | [codex.py_disable](plugins/codex.py_disable) | [codex.plugins.toml](docs/examples/codex.plugins.toml) | `overlap` |
 | `noticer-ext` | `noticer` | [noticer.py_disable](plugins/noticer.py_disable) | [noticer.plugins.toml](docs/examples/noticer.plugins.toml) | `serial` |
 | `admin-ext` | `admin` | [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable)、[sign.py_disable](plugins/sign.py_disable) | [admin.plugins.toml](docs/examples/admin.plugins.toml) | `serial` |
-| `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)、[hm_market.py_disable](plugins/hm_market.py_disable) | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
+| `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)（原 `hm_market.py` 已移除） | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
 
 构建方式：
 

@@ -1,10 +1,11 @@
 # 插件市场更新日志
 
-## 2026-12-09 `query-ext` 支持邀测链接自动解析与正文链接提取
+## 2026-12-09 `query-ext` 支持邀测链接自动解析与正文链接提取，并移除旧 `hm_market.py_disable`
 
 - `query-ext`（`hm_market` **0.9.4 → 0.10.0**）：
   - 消息包含应用市场应用/专题、游戏中心链接或纯血鸿蒙邀测链接（`/apptest/<inviteCode>`、`/apptest/join/<taskId>`、`/link/invite-test-wap?...`）即可自动提取解析，不再要求链接位于消息开头；支持基本清洗（`trim`、HTML `&amp;`、全角 `？`、尾部粘连中文/标点/表情标记）、单条消息内去重与条数上限，并保持 `/hm` 命令优先。
   - 邀测链接通过 `hm_api_url` 的 `/api/v0/miaomiao/apptest` 与 `/api/v0/miaomiao/invite-test` 查询，展示应用名称、版本号、任务状态、起止时间、支持设备（补充折叠屏 `14`）、简介与测试说明，并对 `/apptest/<inviteCode>` 及 `/apptest/join/<taskId>` 自动拼出 `https://appgallery.huawei.com/link/invite-test-wap?taskId=...` 链接。
+- 移除已停用的旧 Python 插件 `plugins/hm_market.py_disable` 及对应旧测试 `tests/test_hm_market.py`，鸿蒙应用市场功能仅保留原生 `query-ext`。
 
 ## 2026-12-08 新增 `native-plugins/` Rust workspace 并迁移 6 个 Python 插件至原生 ext
 
