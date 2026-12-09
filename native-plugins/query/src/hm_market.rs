@@ -1,6 +1,6 @@
-//! 鸿蒙应用市场信息查询模块，兼容原 `hm_market.py`。
+//! 鸿蒙应用市场信息与邀测链接查询模块。
 
-use std::sync::LazyLock;
+use std::{collections::HashSet, sync::LazyLock};
 
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, TimeZone};
 use ica_ext_sdk::NewMessage;
@@ -9,15 +9,19 @@ use reqwest::Client;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-pub const VERSION: &str = "0.9.4";
+pub const VERSION: &str = "0.10.0";
 pub const CMD_PREFIX: &str = "/hm";
-pub const USER_AGENT: &str = "shenbot_hm_market/0.9.4";
+pub const USER_AGENT: &str = "shenbot_hm_market/0.10.0";
 
 pub const MARKET_PREFIX: &str = "https://appgallery.huawei.com/app/detail?id=";
 pub const SUBSTANCE_PREFIX: &str = "https://appgallery.huawei.com/substance/detail?id=";
 pub const GAME_PREFIX: &str = "https://game.cloud.huawei.com/gc/link/";
+pub const APPTEST_PREFIX: &str = "https://appgallery.huawei.com/apptest/";
+pub const APPTEST_JOIN_PREFIX: &str = "https://appgallery.huawei.com/apptest/join/";
+pub const INVITE_TEST_WAP_PREFIX: &str = "https://appgallery.huawei.com/link/invite-test-wap";
+const MAX_AUTO_LINKS: usize = 8;
 
-pub const HELP_MSG: &str = "鸿蒙应用市场信息查询 v0.9.4\n\
+pub const HELP_MSG: &str = "鸿蒙应用市场信息查询 v0.10.0\n\
 /hm pkg <包名>          按包名查询，可继续换行输入多个\n\
 /hm id <应用ID>         按 App ID 查询，可继续换行输入多个\n\
 /hm detail pkg <包名>   查看应用完整详情\n\
@@ -36,10 +40,11 @@ pub const HELP_MSG: &str = "鸿蒙应用市场信息查询 v0.9.4\n\
 /hm pkg com.example.first\n\
 com.example.second\n\
 \n\
-也可直接发送应用市场应用/专题或游戏中心链接";
+消息中包含应用市场应用/专题、游戏中心或邀测链接时也会自动解析";
 
-static LINK_ID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:id=|appId=)([a-zA-Z0-9_.]+)").expect("valid link id regex"));
+static LINK_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:id=|appId=)([a-zA-Z0-9_.-]+)").expect("valid link id regex")
+});
 static APP_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?i)C\d+$").expect("valid app id regex"));
 static DATE_ONLY_RE: LazyLock<Regex> =
@@ -48,6 +53,12 @@ static WHITESPACE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+").expect("valid whitespace regex"));
 static HM_CMD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/hm(?:\s|$)").expect("valid hm cmd regex"));
+static AUTO_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)https?://(?:appgallery\.huawei\.com/(?:app/detail|substance/detail|apptest/|link/invite-test-wap)|game\.cloud\.huawei\.com/gc/link/)[^\s<>]*",
+    )
+    .expect("valid auto link regex")
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LookupMethod {
@@ -72,6 +83,22 @@ impl LookupMethod {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractedLink {
+    App {
+        id: String,
+        method: LookupMethod,
+    },
+    Substance(String),
+    AppTestCode(String),
+    InviteTestTask {
+        task_id: String,
+        appoid: Option<String>,
+        invitation_code: Option<String>,
+        from_apptest_join: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HmAction {
     Help,
     LookupBatch {
@@ -79,6 +106,7 @@ pub enum HmAction {
         detailed: bool,
     },
     Substance(String),
+    LinkBatch(Vec<ExtractedLink>),
     Search(String),
     Trend(String),
     Info,
@@ -102,17 +130,253 @@ pub fn is_app_id(identifier: &str) -> bool {
 }
 
 pub fn get_id_from_link(link: &str) -> String {
-    if link.is_empty() {
+    let cleaned = clean_extracted_url(link);
+    if cleaned.is_empty() {
         return String::new();
     }
+    if let Ok(url) = Url::parse(&cleaned) {
+        for (key, value) in url.query_pairs() {
+            if key.eq_ignore_ascii_case("id") || key.eq_ignore_ascii_case("appid") {
+                let candidate = trim_token(&value);
+                if !candidate.is_empty() {
+                    return candidate.to_owned();
+                }
+            }
+        }
+    }
     LINK_ID_RE
-        .captures(link)
+        .captures(&cleaned)
         .and_then(|caps| caps.get(1))
-        .map(|m| m.as_str().to_owned())
+        .map(|m| trim_token(m.as_str()).to_owned())
         .unwrap_or_default()
 }
 
-/// 按 `hm_market.py` 规则过滤并解析消息动作：忽略自身与回复，群聊和私聊均生效。
+fn trim_token(raw: &str) -> &str {
+    raw.trim()
+        .trim_matches(|c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}'))
+        .trim_end_matches(|c: char| {
+            matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>'
+            )
+        })
+}
+
+fn clean_extracted_url(raw: &str) -> String {
+    let replaced = raw
+        .trim()
+        .replace("&amp;", "&")
+        .replace("&AMP;", "&")
+        .replace('？', "?");
+
+    let mut end = replaced.len();
+    for (idx, ch) in replaced.char_indices() {
+        if !ch.is_ascii() || ch.is_ascii_control() || ch.is_ascii_whitespace() {
+            end = idx;
+            break;
+        }
+    }
+    let ascii_part = &replaced[..end];
+    let cut_face = ascii_part
+        .find("[Face:")
+        .or_else(|| ascii_part.find("[face:"))
+        .unwrap_or(ascii_part.len());
+    let cleaned = ascii_part[..cut_face].trim_end_matches(|c: char| {
+        matches!(
+            c,
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>' | '@' | '\\'
+        )
+    });
+    cleaned.to_owned()
+}
+
+fn is_hex_32(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_code(value: &str, min_len: usize, max_len: usize) -> bool {
+    let len = value.len();
+    (min_len..=max_len).contains(&len)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_reserved_apptest_segment(seg: &str) -> bool {
+    seg.eq_ignore_ascii_case("join")
+        || seg.eq_ignore_ascii_case("notfound")
+        || seg.eq_ignore_ascii_case("group")
+        || seg.eq_ignore_ascii_case("invite")
+        || seg.eq_ignore_ascii_case("email-redeem")
+        || seg.eq_ignore_ascii_case("invite-test-error-wap")
+}
+
+fn parse_single_extracted_link(raw_match: &str) -> Option<ExtractedLink> {
+    let cleaned = clean_extracted_url(raw_match);
+    let url = Url::parse(&cleaned).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let path = url.path();
+    let path_lower = path.to_ascii_lowercase();
+
+    if host == "appgallery.huawei.com" {
+        if path_lower == "/app/detail" || path_lower == "/app/detail/" {
+            let id = get_id_from_link(&cleaned);
+            if id.is_empty() {
+                return None;
+            }
+            let method = if is_app_id(&id) {
+                LookupMethod::AppId
+            } else {
+                LookupMethod::PkgName
+            };
+            return Some(ExtractedLink::App { id, method });
+        }
+
+        if path_lower == "/substance/detail" || path_lower == "/substance/detail/" {
+            let substance_id = get_id_from_link(&cleaned);
+            return (!substance_id.is_empty()).then_some(ExtractedLink::Substance(substance_id));
+        }
+
+        if path_lower == "/link/invite-test-wap" || path_lower == "/link/invite-test-wap/" {
+            let mut task_id: Option<String> = None;
+            let mut appoid: Option<String> = None;
+            let mut invitation_code: Option<String> = None;
+            for (k, v) in url.query_pairs() {
+                let key = k.trim().to_ascii_lowercase();
+                let val = trim_token(&v);
+                if val.is_empty() {
+                    continue;
+                }
+                if matches!(key.as_str(), "taskid" | "taskld" | "task1d") && task_id.is_none() {
+                    let lower = val.to_ascii_lowercase();
+                    if is_hex_32(&lower) {
+                        task_id = Some(lower);
+                    }
+                } else if key == "appoid" && appoid.is_none() && is_safe_code(val, 1, 64) {
+                    appoid = Some(val.to_owned());
+                } else if matches!(
+                    key.as_str(),
+                    "invitationcode" | "invitation_code" | "invitecode"
+                ) && invitation_code.is_none()
+                    && is_safe_code(val, 4, 64)
+                {
+                    invitation_code = Some(val.to_owned());
+                }
+            }
+            return task_id.map(|tid| ExtractedLink::InviteTestTask {
+                task_id: tid,
+                appoid,
+                invitation_code,
+                from_apptest_join: false,
+            });
+        }
+
+        if path_lower.starts_with("/apptest/") {
+            let segments: Vec<&str> = url
+                .path_segments()
+                .map(|it| it.filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default();
+            if segments.len() >= 3 && segments[1].eq_ignore_ascii_case("join") {
+                // 兼容把 `?` 误写成 `&` 的 `/apptest/join/<taskId>&invitationCode=...`
+                let raw_seg = segments[2];
+                let (tid_raw, extra_query) = raw_seg
+                    .split_once('&')
+                    .map_or((raw_seg, None), |(left, right)| (left, Some(right)));
+                let tid = trim_token(tid_raw).to_ascii_lowercase();
+                if !is_hex_32(&tid) {
+                    return None;
+                }
+                let mut appoid: Option<String> = None;
+                let mut invitation_code: Option<String> = None;
+                let mut inspect_pair = |k: &str, v: &str| {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = trim_token(v);
+                    if val.is_empty() {
+                        return;
+                    }
+                    if key == "appoid" && appoid.is_none() && is_safe_code(val, 1, 64) {
+                        appoid = Some(val.to_owned());
+                    } else if matches!(
+                        key.as_str(),
+                        "invitationcode" | "invitation_code" | "invitecode"
+                    ) && invitation_code.is_none()
+                        && is_safe_code(val, 4, 64)
+                    {
+                        invitation_code = Some(val.to_owned());
+                    }
+                };
+                if let Some(extra) = extra_query {
+                    for (k, v) in url::form_urlencoded::parse(extra.as_bytes()) {
+                        inspect_pair(&k, &v);
+                    }
+                }
+                for (k, v) in url.query_pairs() {
+                    inspect_pair(&k, &v);
+                }
+                return Some(ExtractedLink::InviteTestTask {
+                    task_id: tid,
+                    appoid,
+                    invitation_code,
+                    from_apptest_join: true,
+                });
+            }
+
+            if segments.len() >= 2 {
+                let code = trim_token(segments[1]);
+                if !is_reserved_apptest_segment(code) && is_safe_code(code, 6, 32) {
+                    return Some(ExtractedLink::AppTestCode(code.to_owned()));
+                }
+            }
+        }
+    } else if host == "game.cloud.huawei.com" && path_lower.starts_with("/gc/link/") {
+        let game_id = get_id_from_link(&cleaned);
+        if !game_id.is_empty() {
+            return Some(ExtractedLink::App {
+                id: game_id,
+                method: LookupMethod::AppId,
+            });
+        }
+    }
+
+    None
+}
+
+fn extract_links_from_text(content: &str) -> Vec<ExtractedLink> {
+    let mut results = Vec::new();
+    let mut seen = HashSet::new();
+
+    for matched in AUTO_LINK_RE.find_iter(content) {
+        let Some(link) = parse_single_extracted_link(matched.as_str()) else {
+            continue;
+        };
+        let dedup_key = match &link {
+            ExtractedLink::App { id, method } => {
+                format!("app:{}:{}", method.as_field(), id.to_ascii_lowercase())
+            }
+            ExtractedLink::Substance(id) => format!("substance:{id}"),
+            ExtractedLink::AppTestCode(code) => format!("apptest:{code}"),
+            ExtractedLink::InviteTestTask {
+                task_id,
+                invitation_code,
+                ..
+            } => format!(
+                "invite:{}:{}",
+                task_id,
+                invitation_code.as_deref().unwrap_or("")
+            ),
+        };
+        if seen.insert(dedup_key) {
+            results.push(link);
+            if results.len() >= MAX_AUTO_LINKS {
+                break;
+            }
+        }
+    }
+
+    results
+}
+
+/// 过滤并解析消息动作：忽略自身与回复，群聊和私聊均生效。
 pub fn parse_message(msg: &NewMessage) -> Option<HmAction> {
     if msg.is_from_self || msg.is_reply {
         return None;
@@ -124,41 +388,6 @@ pub fn parse_content(raw_content: &str) -> Option<HmAction> {
     let content = raw_content.trim();
     if content.is_empty() {
         return None;
-    }
-
-    if content.starts_with(MARKET_PREFIX) {
-        let mut items = Vec::new();
-        for line in content.lines() {
-            let line = line.trim();
-            if line.starts_with(MARKET_PREFIX) {
-                let id = get_id_from_link(line);
-                if !id.is_empty() {
-                    let method = if is_app_id(&id) {
-                        LookupMethod::AppId
-                    } else {
-                        LookupMethod::PkgName
-                    };
-                    items.push((id, method));
-                }
-            }
-        }
-        return (!items.is_empty()).then_some(HmAction::LookupBatch {
-            items,
-            detailed: false,
-        });
-    }
-
-    if content.starts_with(SUBSTANCE_PREFIX) {
-        let substance_id = get_id_from_link(content);
-        return (!substance_id.is_empty()).then_some(HmAction::Substance(substance_id));
-    }
-
-    if content.starts_with(GAME_PREFIX) {
-        let game_id = get_id_from_link(content);
-        return (!game_id.is_empty()).then_some(HmAction::LookupBatch {
-            items: vec![(game_id, LookupMethod::AppId)],
-            detailed: false,
-        });
     }
 
     if let Some(args) = parse_command_lines(content, "/hm pkg") {
@@ -230,15 +459,45 @@ pub fn parse_content(raw_content: &str) -> Option<HmAction> {
     }
 
     match content {
-        "/hm info" => Some(HmAction::Info),
-        "/hm top" => Some(HmAction::Top),
-        "/hm up" => Some(HmAction::Up),
-        "/hm rating" => Some(HmAction::Rating),
-        "/hm recent" => Some(HmAction::Recent),
-        "/hm dev" => Some(HmAction::Developers),
-        _ if HM_CMD_RE.is_match(content) => Some(HmAction::Help),
-        _ => None,
+        "/hm info" => return Some(HmAction::Info),
+        "/hm top" => return Some(HmAction::Top),
+        "/hm up" => return Some(HmAction::Up),
+        "/hm rating" => return Some(HmAction::Rating),
+        "/hm recent" => return Some(HmAction::Recent),
+        "/hm dev" => return Some(HmAction::Developers),
+        _ if HM_CMD_RE.is_match(content) => return Some(HmAction::Help),
+        _ => {}
     }
+
+    let links = extract_links_from_text(content);
+    if links.is_empty() {
+        return None;
+    }
+
+    if links
+        .iter()
+        .all(|item| matches!(item, ExtractedLink::App { .. }))
+    {
+        let items = links
+            .into_iter()
+            .filter_map(|item| match item {
+                ExtractedLink::App { id, method } => Some((id, method)),
+                _ => None,
+            })
+            .collect();
+        return Some(HmAction::LookupBatch {
+            items,
+            detailed: false,
+        });
+    }
+
+    if links.len() == 1
+        && let ExtractedLink::Substance(substance_id) = &links[0]
+    {
+        return Some(HmAction::Substance(substance_id.clone()));
+    }
+
+    Some(HmAction::LinkBatch(links))
 }
 
 fn parse_command_lines(content: &str, command: &str) -> Option<Vec<String>> {
@@ -291,6 +550,58 @@ pub async fn execute_action(
                 None => format!("专题 {substance_id} 查询失败或数据为空"),
             };
             vec![text]
+        }
+        HmAction::LinkBatch(links) => {
+            let mut replies = Vec::with_capacity(links.len());
+            for link in links {
+                let text = match link {
+                    ExtractedLink::App { id, method } => {
+                        tracing::debug!(name = %id, method = method.as_field(), "hm_market 自动解析应用链接");
+                        match request_info(client, api_url, &id, &method, &sender).await {
+                            Some(resp) => format_data(&resp, false),
+                            None => format!("{} {id} 查询失败或数据为空", method.label()),
+                        }
+                    }
+                    ExtractedLink::Substance(substance_id) => {
+                        tracing::debug!(substance_id = %substance_id, "hm_market 自动解析专题链接");
+                        match request_substance(client, api_url, &substance_id, &sender).await {
+                            Some(resp) => format_substance(&resp),
+                            None => format!("专题 {substance_id} 查询失败或数据为空"),
+                        }
+                    }
+                    ExtractedLink::AppTestCode(invite_code) => {
+                        tracing::debug!(invite_code = %invite_code, "hm_market 自动解析 AppTest 短链");
+                        match request_apptest(client, api_url, &invite_code).await {
+                            Some(resp) => format_apptest_response(&invite_code, &resp),
+                            None => format!("AppTest 链接 {invite_code} 查询失败，请稍后重试"),
+                        }
+                    }
+                    ExtractedLink::InviteTestTask {
+                        task_id,
+                        appoid,
+                        invitation_code,
+                        from_apptest_join,
+                    } => {
+                        tracing::debug!(task_id = %task_id, "hm_market 自动解析邀测链接");
+                        match request_invite_test(
+                            client,
+                            api_url,
+                            &task_id,
+                            appoid.as_deref(),
+                            invitation_code.as_deref(),
+                        )
+                        .await
+                        {
+                            Some(resp) => {
+                                format_invite_test_response(&task_id, &resp, from_apptest_join)
+                            }
+                            None => format!("邀测任务 {task_id} 查询失败，请稍后重试"),
+                        }
+                    }
+                };
+                replies.push(text);
+            }
+            replies
         }
         HmAction::Search(keyword) => vec![query_search(client, api_url, &keyword).await],
         HmAction::Trend(identifier) => vec![query_trend(client, api_url, &identifier).await],
@@ -425,6 +736,43 @@ async fn request_substance(
         reqwest::Method::POST,
         &[],
         Some(&body),
+    )
+    .await
+}
+
+async fn request_apptest(client: &Client, api_url: &str, invite_code: &str) -> Option<Value> {
+    request_api(
+        client,
+        api_url,
+        "miaomiao/apptest",
+        reqwest::Method::GET,
+        &[("invite_code", invite_code)],
+        None,
+    )
+    .await
+}
+
+async fn request_invite_test(
+    client: &Client,
+    api_url: &str,
+    task_id: &str,
+    appoid: Option<&str>,
+    invitation_code: Option<&str>,
+) -> Option<Value> {
+    let mut params = vec![("task_id", task_id)];
+    if let Some(oid) = appoid.filter(|v| !v.is_empty()) {
+        params.push(("appoid", oid));
+    }
+    if let Some(code) = invitation_code.filter(|v| !v.is_empty()) {
+        params.push(("invitation_code", code));
+    }
+    request_api(
+        client,
+        api_url,
+        "miaomiao/invite-test",
+        reqwest::Method::GET,
+        &params,
+        None,
     )
     .await
 }
@@ -620,7 +968,7 @@ async fn query_developers(client: &Client, api_url: &str) -> String {
 }
 
 // ============================================================================
-// 格式化辅助函数（与 hm_market.py 100% 行为对齐）
+// 格式化辅助函数
 // ============================================================================
 
 fn has_value(value: Option<&Value>) -> bool {
@@ -892,6 +1240,8 @@ fn format_device_codes(value: Option<&Value>) -> String {
             "4" => "平板",
             "7" => "智能手表",
             "9" => "运动手表",
+            "12" => "穿戴设备",
+            "14" => "折叠屏",
             "15" => "电脑",
             _ => "未知",
         }
@@ -1762,14 +2112,286 @@ pub fn format_developers_response(response: Option<&Value>) -> String {
     lines.join("\n")
 }
 
+fn describe_apptest_business_code(code: Option<i64>) -> Option<&'static str> {
+    match code? {
+        0 => Some("可参与"),
+        -1 => Some("短码不存在"),
+        -2 => Some("链接已失效"),
+        -3 => Some("测试名额已满"),
+        -4 => Some("当前无进行中任务"),
+        -5 => Some("设备类型不支持（仍已返回应用信息）"),
+        -6 => Some("应用测试人数已达上限"),
+        _ => None,
+    }
+}
+
+fn describe_test_task_status(status: Option<i64>) -> Option<&'static str> {
+    match status? {
+        0 => Some("可参与"),
+        -1 => Some("未开始或已过期"),
+        -2 => Some("已失效"),
+        -3 => Some("当前设备不支持"),
+        _ => None,
+    }
+}
+
+fn format_test_version(app: &Map<String, Value>) -> String {
+    let ver = app
+        .get("version_name")
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_default();
+    let code = app
+        .get("version_code")
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_default();
+    let build = app
+        .get("build")
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_default();
+    let full_code = if !code.is_empty() && !build.is_empty() {
+        format!("{code}_{build}")
+    } else {
+        code
+    };
+    match (ver.is_empty(), full_code.is_empty()) {
+        (false, false) => format!("{ver} ({full_code})"),
+        (false, true) => ver,
+        (true, false) => full_code,
+        (true, true) => String::new(),
+    }
+}
+
+fn append_test_common_lines(
+    lines: &mut Vec<String>,
+    task: Option<&Map<String, Value>>,
+    app: &Map<String, Value>,
+    fallback_task_id: Option<&str>,
+) {
+    let mut ids = Vec::new();
+    if let Some(app_id) = app.get("app_id").filter(|v| has_value(Some(v))) {
+        ids.push(format!("App ID: {}", value_to_string(app_id)));
+    }
+    let task_id = task
+        .and_then(|t| t.get("task_id"))
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .or_else(|| {
+            fallback_task_id
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        });
+    if let Some(tid) = task_id {
+        ids.push(format!("Task ID: {tid}"));
+    }
+    if let Some(site) = task
+        .and_then(|t| t.get("site"))
+        .filter(|v| has_value(Some(v)))
+    {
+        ids.push(format!("站点: {}", value_to_string(site)));
+    }
+    if !ids.is_empty() {
+        lines.push(ids.join(" | "));
+    }
+
+    let start = task
+        .and_then(|t| t.get("start_time"))
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_default();
+    let end = task
+        .and_then(|t| t.get("end_time"))
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_default();
+    if !start.is_empty() || !end.is_empty() {
+        lines.push(format!(
+            "测试时间: {} ~ {}",
+            if start.is_empty() { "未知" } else { &start },
+            if end.is_empty() { "未知" } else { &end }
+        ));
+    }
+
+    let devices = format_device_codes(app.get("device_types"));
+    if !devices.is_empty() {
+        lines.push(format!("支持设备: {devices}"));
+    }
+
+    let app_desc = truncate_text(app.get("app_desc"), 120);
+    if !app_desc.is_empty() {
+        lines.push(format!("应用简介: {app_desc}"));
+    }
+
+    let test_desc = truncate_text(app.get("test_desc"), 200);
+    if !test_desc.is_empty() {
+        lines.push(format!("测试说明: {test_desc}"));
+    }
+}
+
+pub fn format_apptest_response(invite_code: &str, response: &Value) -> String {
+    let Some(data) = response.get("data").and_then(Value::as_object) else {
+        return format!("AppTest 链接 {invite_code} 数据为空");
+    };
+    let rtn_code = to_int(data.get("rtn_code")).unwrap_or(-1);
+    let business_code = to_int(data.get("business_code"));
+    let task = data.get("task_info").and_then(Value::as_object);
+    let app = data.get("app_info").and_then(Value::as_object);
+    let links = data.get("links").and_then(Value::as_object);
+
+    let Some(app) = app else {
+        let reason = describe_apptest_business_code(business_code)
+            .map(str::to_owned)
+            .or_else(|| {
+                data.get("rtn_desc")
+                    .filter(|v| has_value(Some(v)))
+                    .map(value_to_string)
+            })
+            .unwrap_or_else(|| format!("状态码 {rtn_code}"));
+        return format!("AppTest 链接 {invite_code} 暂不可用：{reason}");
+    };
+
+    let name = app
+        .get("app_name")
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_else(|| "未知应用".to_owned());
+    let ver = format_test_version(app);
+    let header = if ver.is_empty() {
+        format!("[AppTest 邀测] {name}")
+    } else {
+        format!("[AppTest 邀测] {name} {ver}")
+    };
+
+    let mut lines = vec![header];
+    if let Some(status_text) = describe_apptest_business_code(business_code)
+        .or_else(|| describe_test_task_status(task.and_then(|t| to_int(t.get("status")))))
+    {
+        lines.push(format!("状态: {status_text}"));
+    }
+
+    append_test_common_lines(&mut lines, task, app, None);
+
+    let wap_link = links
+        .and_then(|l| l.get("invite_test_wap"))
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .or_else(|| {
+            task.and_then(|t| t.get("task_id"))
+                .filter(|v| has_value(Some(v)))
+                .map(|tid| format!("{INVITE_TEST_WAP_PREFIX}?taskId={}", value_to_string(tid)))
+        });
+    if let Some(url) = wap_link {
+        lines.push(format!("邀测网页: {url}"));
+    }
+
+    lines.join("\n")
+}
+
+pub fn format_invite_test_response(
+    fallback_task_id: &str,
+    response: &Value,
+    from_apptest_join: bool,
+) -> String {
+    let Some(data) = response.get("data").and_then(Value::as_object) else {
+        return format!("邀测任务 {fallback_task_id} 数据为空");
+    };
+    let rtn_code = to_int(data.get("rtn_code")).unwrap_or(-1);
+    let task = data.get("task_info").and_then(Value::as_object);
+    let app = data.get("app_info").and_then(Value::as_object);
+    let links = data.get("links").and_then(Value::as_object);
+
+    let Some(app) = app else {
+        let reason = data
+            .get("rtn_desc")
+            .filter(|v| has_value(Some(v)))
+            .map(value_to_string)
+            .unwrap_or_else(|| format!("状态码 {rtn_code}"));
+        return format!("邀测任务 {fallback_task_id} 暂不可用：{reason}");
+    };
+
+    let name = app
+        .get("app_name")
+        .filter(|v| has_value(Some(v)))
+        .map(value_to_string)
+        .unwrap_or_else(|| "未知应用".to_owned());
+    let ver = format_test_version(app);
+    let header = if ver.is_empty() {
+        format!("[应用邀测] {name}")
+    } else {
+        format!("[应用邀测] {name} {ver}")
+    };
+
+    let mut lines = vec![header];
+    if let Some(status_text) = describe_test_task_status(task.and_then(|t| to_int(t.get("status"))))
+    {
+        lines.push(format!("状态: {status_text}"));
+    }
+
+    append_test_common_lines(&mut lines, task, app, Some(fallback_task_id));
+
+    if let Some(others) = data.get("other_versions").and_then(Value::as_array)
+        && !others.is_empty()
+    {
+        let preview: Vec<String> = others
+            .iter()
+            .take(3)
+            .filter_map(Value::as_object)
+            .map(|item| {
+                let v = item
+                    .get("version_name")
+                    .filter(|v| has_value(Some(v)))
+                    .map(value_to_string)
+                    .unwrap_or_default();
+                let c = item
+                    .get("version_code")
+                    .filter(|v| has_value(Some(v)))
+                    .map(value_to_string)
+                    .unwrap_or_default();
+                if !v.is_empty() && !c.is_empty() {
+                    format!("{v}({c})")
+                } else if !v.is_empty() {
+                    v
+                } else {
+                    c
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        if preview.is_empty() {
+            lines.push(format!("其他测试版本: {} 个", others.len()));
+        } else {
+            lines.push(format!(
+                "其他测试版本 ({}): {}",
+                others.len(),
+                preview.join("、")
+            ));
+        }
+    }
+
+    if from_apptest_join {
+        let wap_link = links
+            .and_then(|l| l.get("invite_test_wap"))
+            .filter(|v| has_value(Some(v)))
+            .map(value_to_string)
+            .unwrap_or_else(|| format!("{INVITE_TEST_WAP_PREFIX}?taskId={fallback_task_id}"));
+        lines.push(format!("邀测网页: {wap_link}"));
+    }
+
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::{
-        GAME_PREFIX, HmAction, LookupMethod, MARKET_PREFIX, SUBSTANCE_PREFIX, format_data,
-        format_developers_response, format_info_responses, format_number_str, format_search_result,
-        format_top_responses, format_trend, format_up_responses, parse_content,
+        ExtractedLink, GAME_PREFIX, HmAction, LookupMethod, MARKET_PREFIX, SUBSTANCE_PREFIX,
+        USER_AGENT, format_apptest_response, format_data, format_developers_response,
+        format_info_responses, format_invite_test_response, format_number_str,
+        format_search_result, format_top_responses, format_trend, format_up_responses,
+        parse_content,
     };
 
     #[test]
@@ -1827,6 +2449,120 @@ mod tests {
         assert_eq!(parse_content("/hm"), Some(HmAction::Help));
         assert_eq!(parse_content("/hm help"), Some(HmAction::Help));
         assert_eq!(parse_content("/hmfoo"), None);
+    }
+
+    #[test]
+    fn extracts_embedded_and_invite_links_with_cleanup_and_dedup() {
+        // 消息正文内包含普通应用链接、AppTest 短链、邀测长链与尾部粘连标点/中文时能正确清洗并去重
+        let mixed = "推荐看这个：https://appgallery.huawei.com/app/detail?id=C5765880207854244859），\n\
+            看板测试版 https://appgallery.huawei.com/apptest/6jFjJQD5dZa！\n\
+            重复短链 https://appgallery.huawei.com/apptest/6jFjJQD5dZa\n\
+            静态页忽略 https://appgallery.huawei.com/apptest/notFound\n\
+            邀测页：https://appgallery.huawei.com/link/invite-test-wap？taskId=b9f2ea0d1ca5192630113e0d2970c802&amp;invitationCode=mX8O8ittPc[Face: 13]\n\
+            加入页 https://appgallery.huawei.com/apptest/join/f37c24ead1029c3c4b86a209be2565ee&invitationCode=abc12345。";
+
+        assert_eq!(
+            parse_content(mixed),
+            Some(HmAction::LinkBatch(vec![
+                ExtractedLink::App {
+                    id: "C5765880207854244859".into(),
+                    method: LookupMethod::AppId,
+                },
+                ExtractedLink::AppTestCode("6jFjJQD5dZa".into()),
+                ExtractedLink::InviteTestTask {
+                    task_id: "b9f2ea0d1ca5192630113e0d2970c802".into(),
+                    appoid: None,
+                    invitation_code: Some("mX8O8ittPc".into()),
+                    from_apptest_join: false,
+                },
+                ExtractedLink::InviteTestTask {
+                    task_id: "f37c24ead1029c3c4b86a209be2565ee".into(),
+                    appoid: None,
+                    invitation_code: Some("abc12345".into()),
+                    from_apptest_join: true,
+                },
+            ]))
+        );
+
+        // /hm 显式命令优先于正文链接提取
+        assert_eq!(
+            parse_content("/hm search https://appgallery.huawei.com/apptest/6jFjJQD5dZa"),
+            Some(HmAction::Search(
+                "https://appgallery.huawei.com/apptest/6jFjJQD5dZa".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn formats_apptest_and_invite_test_with_wap_link() {
+        let apptest = format_apptest_response(
+            "6jFjJQD5dZa",
+            &json!({
+                "success": true,
+                "data": {
+                    "invite_code": "6jFjJQD5dZa",
+                    "rtn_code": 0,
+                    "rtn_desc": "success",
+                    "business_code": 0,
+                    "task_info": {
+                        "task_id": "668066c534726168705fc44c71a98897",
+                        "status": 0,
+                        "start_time": "2026-09-21 00:00:00",
+                        "end_time": "2026-12-20 00:00:00",
+                        "site": "CN"
+                    },
+                    "app_info": {
+                        "app_id": "C6917587355880848042",
+                        "app_name": "Dashboard应用看板",
+                        "version_name": "3.1.0",
+                        "version_code": "30100001",
+                        "device_types": ["0", "14", "4", "15"],
+                        "app_desc": "原生应用看板",
+                        "test_desc": "最后一个测试版本"
+                    },
+                    "links": {
+                        "invite_test_wap": "https://appgallery.huawei.com/link/invite-test-wap?taskId=668066c534726168705fc44c71a98897"
+                    }
+                }
+            }),
+        );
+        assert!(apptest.contains("[AppTest 邀测] Dashboard应用看板 3.1.0 (30100001)"));
+        assert!(apptest.contains("支持设备: 手机(0)、折叠屏(14)、平板(4)、电脑(15)"));
+        assert!(apptest.contains(
+            "邀测网页: https://appgallery.huawei.com/link/invite-test-wap?taskId=668066c534726168705fc44c71a98897"
+        ));
+
+        let invite = format_invite_test_response(
+            "b9f2ea0d1ca5192630113e0d2970c802",
+            &json!({
+                "success": true,
+                "data": {
+                    "task_id": "b9f2ea0d1ca5192630113e0d2970c802",
+                    "rtn_code": 0,
+                    "task_info": {
+                        "task_id": "b9f2ea0d1ca5192630113e0d2970c802",
+                        "status": 0,
+                        "start_time": "2026-12-07 00:00:00",
+                        "end_time": "2027-01-06 00:00:00",
+                        "site": "CN"
+                    },
+                    "app_info": {
+                        "app_id": "C6917623042499556161",
+                        "app_name": "Ohdroid",
+                        "version_name": "1.0.2",
+                        "version_code": "1000002",
+                        "device_types": ["0", "14", "4"]
+                    },
+                    "other_versions": [{"version_name": "1.0.1", "version_code": "1000001"}]
+                }
+            }),
+            true,
+        );
+        assert!(invite.contains("[应用邀测] Ohdroid 1.0.2 (1000002)"));
+        assert!(invite.contains("其他测试版本 (1): 1.0.1(1000001)"));
+        assert!(invite.contains(
+            "邀测网页: https://appgallery.huawei.com/link/invite-test-wap?taskId=b9f2ea0d1ca5192630113e0d2970c802"
+        ));
     }
 
     #[test]
@@ -1947,7 +2683,7 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let mut captured = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();
@@ -1962,6 +2698,19 @@ mod tests {
                                 "pkg_name": "com.example.demo",
                                 "download_count": 12000
                             }
+                        }
+                    })
+                    .to_string()
+                } else if req.starts_with("GET /api/v0/miaomiao/apptest?") {
+                    json!({
+                        "success": true,
+                        "data": {
+                            "invite_code": "6jFjJQD5dZa",
+                            "rtn_code": 0,
+                            "business_code": 0,
+                            "task_info": {"task_id": "668066c534726168705fc44c71a98897", "status": 0},
+                            "app_info": {"app_id": "C6917587355880848042", "app_name": "Dashboard应用看板", "version_name": "3.1.0", "version_code": "30100001"},
+                            "links": {"invite_test_wap": "https://appgallery.huawei.com/link/invite-test-wap?taskId=668066c534726168705fc44c71a98897"}
                         }
                     })
                     .to_string()
@@ -2010,15 +2759,26 @@ mod tests {
         assert_eq!(search_replies.len(), 1);
         assert!(search_replies[0].contains("刷新状态: 缓存数据"));
 
+        let invite_replies = super::execute_action(
+            &client,
+            &base_url,
+            "alice",
+            HmAction::LinkBatch(vec![ExtractedLink::AppTestCode("6jFjJQD5dZa".into())]),
+        )
+        .await;
+        assert_eq!(invite_replies.len(), 1);
+        assert!(invite_replies[0].contains("邀测网页: https://appgallery.huawei.com/link/invite-test-wap?taskId=668066c534726168705fc44c71a98897"));
+
         let captured = server.await.unwrap();
         assert!(
             captured[0]
                 .to_ascii_lowercase()
-                .contains("user-agent: shenbot_hm_market/0.9.4")
+                .contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase()))
         );
         assert!(captured[0].contains("\"user\":\"shenjack\""));
         assert!(captured[1].starts_with(
             "POST /api/v0/apps/query?page=1&page_size=5&detail=true&sort=download_count&desc=true "
         ));
+        assert!(captured[2].starts_with("GET /api/v0/miaomiao/apptest?invite_code=6jFjJQD5dZa "));
     }
 }
