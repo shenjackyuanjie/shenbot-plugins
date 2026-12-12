@@ -5180,19 +5180,30 @@ var T = {
      * @returns f64
      */
     getAt(a, b, c) {
-        var s, r, q, p, o = b ? a.dx : a.ch,
+        var s, q, o = b ? a.dx : a.ch,
             n = t.i,
+            m, scale
+        if (o !== 0 && Number.isSafeInteger(o)) {
+            // 前三个字节的中位数若在已排序的另外两数之间，就是五数中位数。
+            const x = c.n() & 127, y = c.n() & 127, z = c.n() & 127
+            const lo = Math.min(x, y), hi = Math.max(x, y)
+            const mid = Math.max(lo, Math.min(hi, z))
+            s = mid < o ? Math.min(o, Math.max(hi, z)) : mid > o + 64 ? Math.max(o + 64, Math.min(lo, z)) : mid
+            m = (c.n() & 63) + 64
+            q = (c.n() & 63) + 64
+            scale = Math.max(Math.min(m, q), Math.min(Math.max(m, q), o + 64))
+        } else {
             m = H.b([c.n() & 127, c.n() & 127, c.n() & 127, o + 64, o], n)
-        C.Array.aJ(m)
-        s = m[2]
-        m = c.n()
-        r = 64
-        q = c.n()
-        p = 64
-        n = H.b([(m & 63) + r, (q & 63) + p, o + p], n)
-        C.Array.aJ(n)
-        if (globalThis.__probe_getAt) console.log(`[getAt] plr=${a.e} isMag=${b} atk=${o} a=${s} b=${n[1]} atboost=${a.id} result=${s * n[1] * a.id} rc4=(${c.a},${c.b})`)
-        return s * n[1] * a.id
+            C.Array.aJ(m)
+            s = m[2]
+            m = c.n()
+            q = c.n()
+            n = H.b([(m & 63) + 64, (q & 63) + 64, o + 64], n)
+            C.Array.aJ(n)
+            scale = n[1]
+        }
+        if (globalThis.__probe_getAt) console.log(`[getAt] plr=${a.e} isMag=${b} atk=${o} a=${s} b=${scale} atboost=${a.id} result=${s * scale * a.id} rc4=(${c.a},${c.b})`)
+        return s * scale * a.id
     },
     /**
      * getDf
@@ -17883,6 +17894,24 @@ T.Minion.prototype = {
     },
     $ibC: 1
 }
+// 属性和技能只需一个顺序统计量；缺项与非整数保留原排序路径。
+function plrMedian3(list, i) {
+    const a = list[i], b = list[i + 1], c = list[i + 2]
+    if (Number.isInteger(a) && Number.isInteger(b) && Number.isInteger(c))
+        return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c))
+    const part = C.Array.al(list, i, i + 3)
+    H.hL(part, 0, part.length - 1, J.bO())
+    return part[1]
+}
+function plrMin4(list, i) {
+    const a = list[i], b = list[i + 1], c = list[i + 2], d = list[i + 3]
+    if (Number.isInteger(a) && Number.isInteger(b) && Number.isInteger(c) && Number.isInteger(d))
+        return Math.min(a, b, c, d)
+    const part = C.Array.al(list, i, i + 4)
+    H.hL(part, 0, part.length - 1, J.bO())
+    return part[0]
+}
+
 T.Plr.prototype = {
     a7(a, b) {
         return false
@@ -18119,17 +18148,11 @@ T.Plr.prototype = {
     },
     aU() {
         // initRawAttr
-        var s, r, q, p, this_ = this
+        var s, r, q, this_ = this
         // for (s = 10; s < 31; s += 3) {
         for (s = 10; s < 31; s += 3) {
             r = this_.q
-            q = C.Array.al(this_.t, s, s + 3)
-            p = q.length - 1
-            // sort
-            H.hL(q, 0, p, J.bO())
-            // if (p - 0 <= 32) H.ej(q, 0, p, J.bO())
-            // else H.ei(q, 0, p, J.bO())
-            C.Array.j(r, q[1]) // push
+            C.Array.j(r, plrMedian3(this_.t, s))
         }
         r = this_.q
 
@@ -18264,27 +18287,18 @@ T.Plr.prototype = {
     },
     dm(list, original) {
         // initSkills
-        var skill, sortedSkills, q, p, this_ = this,
+        var skill, sortedSkills, p, this_ = this,
             n = 0,
             m = 0
         // src中被移除的计算技能部分
         while (true) {
             if (!(n < 16 && n < this_.k2.length)) break
             skill = this_.k2[n]
-            // list[m:m+4]
-            sortedSkills = C.Array.al(list, m, m + 4)
-            q = sortedSkills.length - 1
-            // sort
-            H.hL(sortedSkills, 0, q, J.bO())
-            p = sortedSkills[0] - 10
+            p = plrMin4(list, m) - 10
             // skill.init
             skill.ao(this_, p)
             if (p > 0) {
-                sortedSkills = C.Array.al(original, m, m + 4)
-                q = sortedSkills.length - 1
-                // sort
-                H.hL(sortedSkills, 0, q, J.bO())
-                if (sortedSkills[0] - 10 <= 0) skill.e = true
+                if (plrMin4(original, m) - 10 <= 0) skill.e = true
             }
             n += 1;
             m += 4;
@@ -20164,6 +20178,12 @@ LangData.SuperRC4.prototype = {
                 s[q] = n
             }
         m = t.fh.aL(b.i("0*")).i("y<1,2>")
+        // 直接按置换索引读取普通技能数组，保持原 toList 的元素类型。
+        if (Array.isArray(a) && a.length === s.length) {
+            const out = H.b([], m.i("M.E").i("E<0>"))
+            for (p = 0; p < s.length; ++p) out.push(a[s[p]])
+            return out
+        }
         // return X.map((e) => list[e]).toList();
         return P.List_List_of(new H.y(s, new LangData.k_(a, b), m), true, m.i("M.E"))
     },
@@ -20225,6 +20245,9 @@ LangData.SuperRC4.prototype = {
         // nextInt
         var n, round
         if (a === 0) return 0
+        // 小于 256 的正整数只需一轮，仍按原顺序消耗两个字节。
+        if (Number.isInteger(a) && a > 0 && a < 256)
+            return (this.n() << 8 | this.n()) % a
         n = this.n()
         round = a
         do {
