@@ -411,19 +411,55 @@ fn format_window(value: Option<&Value>, fallback: &str, now: f64) -> Result<Stri
     ))
 }
 
-pub fn format_usage(usage: &Value, now: f64) -> Result<String, QueryError> {
-    let plan = usage.get("plan_type").and_then(Value::as_str);
-    let plan_name = match plan {
-        Some("free") => "Free",
-        Some("go") => "Go",
-        Some("plus") => "Plus",
-        Some("pro") => "Pro",
-        Some("team") => "Team",
-        Some("business") => "Business",
-        Some("enterprise") => "Enterprise",
-        Some("edu") => "Edu",
-        _ => "未知",
+/// 把接口的套餐标识归一为展示名：忽略大小写与下划线/连字符，已知档位用固定写法，
+/// 未知的新档位按词首字母大写展示，只保留安全 ASCII 字符，无法识别时回退为“未知”。
+pub fn format_plan_name(plan: Option<&str>) -> String {
+    let normalized = plan
+        .unwrap_or("")
+        .chars()
+        .map(|c| if matches!(c, '_' | '-') { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let known = match normalized.as_str() {
+        "free" => "Free",
+        "go" => "Go",
+        "plus" => "Plus",
+        "pro" => "Pro",
+        "prolite" | "pro lite" => "Pro Lite",
+        "team" => "Team",
+        "business" => "Business",
+        "enterprise" => "Enterprise",
+        "edu" => "Edu",
+        _ => "",
     };
+    if !known.is_empty() {
+        return known.into();
+    }
+    let display: Vec<String> = normalized
+        .split(' ')
+        .filter_map(|word| {
+            let cleaned: String = word.chars().filter(char::is_ascii_alphanumeric).collect();
+            let mut chars = cleaned.chars();
+            let first = chars.next()?;
+            Some(format!(
+                "{}{}",
+                first.to_ascii_uppercase(),
+                chars.as_str().to_ascii_lowercase()
+            ))
+        })
+        .collect();
+    if display.is_empty() {
+        "未知".into()
+    } else {
+        display.join(" ")
+    }
+}
+
+pub fn format_usage(usage: &Value, now: f64) -> Result<String, QueryError> {
+    let plan_name = format_plan_name(usage.get("plan_type").and_then(Value::as_str));
     let mut lines = vec![
         "Codex 订阅（DSH 当前账号）".into(),
         format!("套餐：{plan_name}"),
@@ -886,6 +922,31 @@ mod tests {
             changes2,
             vec!["⚠️ 5 小时额度 reset：剩余 94% → 95%，浪费了94%额度😭"]
         );
+    }
+
+    #[test]
+    fn format_usage_recognizes_pro_lite_and_new_plan_tiers() {
+        // 接口实际返回的是连写的 Prolite。
+        let usage = json!({"plan_type": "Prolite", "rate_limit": null});
+        let text = format_usage(&usage, 1_700_000_000.0).unwrap();
+        assert!(text.contains("套餐：Pro Lite"), "{text}");
+
+        let spaced = json!({"plan_type": " Pro-Lite ", "rate_limit": null});
+        assert!(
+            format_usage(&spaced, 0.0)
+                .unwrap()
+                .contains("套餐：Pro Lite")
+        );
+
+        let new_tier = json!({"plan_type": "pro_max", "rate_limit": null});
+        assert!(
+            format_usage(&new_tier, 0.0)
+                .unwrap()
+                .contains("套餐：Pro Max")
+        );
+
+        let missing = json!({"rate_limit": null});
+        assert!(format_usage(&missing, 0.0).unwrap().contains("套餐：未知"));
     }
 
     #[test]
