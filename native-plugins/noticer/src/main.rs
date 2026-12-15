@@ -14,14 +14,15 @@ use async_trait::async_trait;
 use clap::Parser;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    ConnectionState, HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, Room,
-    Shutdown, Subscribe,
+    ConnectionState, DeleteMessage, HelloAck, HostClient, NewMessage, PluginHandler,
+    PluginManifest, Room, Shutdown, Subscribe,
 };
 use noticer_ext::{
-    VERSION, commands,
+    API_VERSION, VERSION,
+    ask::{AskInbound, AskStore},
+    commands,
     config::Config,
     http::{AppState, build_router},
-    idempotency::IdempotencyStore,
     queue::{RuntimeState, SendQueue},
 };
 use tokio::{
@@ -31,7 +32,10 @@ use tokio::{
 };
 
 #[derive(Parser, Debug)]
-#[command(name = "noticer-ext", about = "ICA 外部插件：本地 Webhook 提醒服务")]
+#[command(
+    name = "noticer-ext",
+    about = "ICA 外部插件：本地 Webhook 提醒与提问服务"
+)]
 struct Cli {
     /// 配置文件路径（兼容 config/noticer.toml）
     #[arg(long)]
@@ -42,27 +46,39 @@ struct RunningServer {
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_handle: JoinHandle<()>,
     worker_handle: JoinHandle<()>,
+    sweep_handle: JoinHandle<()>,
 }
 
 struct NoticerPlugin {
     config: Arc<Config>,
     startup_warnings: Vec<String>,
+    /// 配置校验失败的脱敏原因；非空时不启动 HTTP 服务，命令回复仍可用。
+    startup_error: Option<String>,
     runtime: Arc<RuntimeState>,
     queue: Arc<SendQueue>,
-    idempotency: Arc<IdempotencyStore>,
+    asks: Arc<AskStore>,
     stopped: AtomicBool,
     running: Mutex<Option<RunningServer>>,
 }
 
 impl NoticerPlugin {
     fn new(config: Config, startup_warnings: Vec<String>) -> Arc<Self> {
-        let queue = SendQueue::new(config.queue_capacity, config.send_timeout());
+        let startup_error = match config.validate() {
+            Ok(()) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        let queue = SendQueue::new(
+            config.settings.queue_capacity,
+            config.send_timeout(),
+            config.settings.max_queued_image_bytes,
+        );
         Arc::new(Self {
             config: Arc::new(config),
             startup_warnings,
+            startup_error,
             runtime: Arc::new(RuntimeState::new()),
             queue,
-            idempotency: Arc::new(IdempotencyStore::default()),
+            asks: Arc::new(AskStore::default()),
             stopped: AtomicBool::new(false),
             running: Mutex::new(None),
         })
@@ -73,8 +89,16 @@ impl NoticerPlugin {
         if slot.is_some() || self.stopped.load(Ordering::Acquire) {
             return;
         }
-
-        let bind_addr = format!("{}:{}", self.config.host, self.config.port);
+        if let Some(error) = &self.startup_error {
+            tracing::error!(error = %error, "noticer：配置校验失败，HTTP 服务未启动");
+            return;
+        }
+        if !self.config.enabled {
+            tracing::info!("noticer：配置 enabled = false，HTTP 服务未启动");
+            return;
+        }
+        let settings = &self.config.settings;
+        let bind_addr = format!("{}:{}", settings.host, settings.port);
         let listener = match TcpListener::bind(&bind_addr).await {
             Ok(listener) => listener,
             Err(err) => {
@@ -83,16 +107,27 @@ impl NoticerPlugin {
             }
         };
 
-        let worker_handle = self
-            .queue
-            .start_worker(self.runtime.clone(), self.config.clone());
+        let worker_handle =
+            self.queue
+                .start_worker(self.runtime.clone(), self.config.clone(), self.asks.clone());
+        let sweep_handle = {
+            let runtime = self.runtime.clone();
+            let asks = self.asks.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    asks.expire_due();
+                    asks.cancel_unready(runtime.is_client_ready());
+                }
+            })
+        };
 
-        let router = build_router(AppState {
-            config: self.config.clone(),
-            runtime: self.runtime.clone(),
-            queue: self.queue.clone(),
-            idempotency: self.idempotency.clone(),
-        });
+        let router = build_router(AppState::new(
+            self.config.clone(),
+            self.runtime.clone(),
+            self.queue.clone(),
+            self.asks.clone(),
+        ));
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let server_handle = tokio::spawn(async move {
@@ -110,6 +145,7 @@ impl NoticerPlugin {
             shutdown_tx: Some(shutdown_tx),
             server_handle,
             worker_handle,
+            sweep_handle,
         });
 
         let rooms_summary = if self.config.rooms.is_empty() {
@@ -118,41 +154,42 @@ impl NoticerPlugin {
             self.config
                 .rooms
                 .iter()
-                .map(|(name, entry)| format!("  {name}: {} ({})", entry.id, entry.desc))
+                .map(|(name, room)| format!("  {name}: {} ({})", room.room_id, room.description))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
         tracing::info!(
-            "HTTP server started on {}\nqueue_capacity={} send_timeout={}s retry={}x/{}s auth={} direct={} rooms={}\n{}",
+            "HTTP server started on {}\nnoticer/{API_VERSION} queue_capacity={} send_timeout={}s retry={}x/{}s auth={} rooms={}\n{}",
             bind_addr,
-            self.config.queue_capacity,
-            self.config.send_timeout_seconds,
-            self.config.retry_attempts,
-            self.config.retry_delay_seconds,
-            if self.config.auth_token.is_empty() {
-                "disabled"
-            } else {
+            settings.queue_capacity,
+            settings.send_timeout_seconds,
+            settings.retry_attempts,
+            settings.retry_delay_seconds,
+            if self.config.auth_required {
                 "enabled"
-            },
-            if self.config.direct_token.is_empty() {
-                "disabled"
             } else {
-                "enabled"
+                "disabled(legacy)"
             },
             self.config.rooms.len(),
             rooms_summary,
         );
+        if self.config.legacy_format {
+            tracing::info!(
+                "noticer：正在使用旧版 [main]/[rooms] 配置格式，建议迁移到 [noticer] token 与 [noticer.rooms]"
+            );
+        }
     }
 
     async fn stop_services(&self, grace_ms: u64) {
         self.stopped.store(true, Ordering::Release);
         let running = self.running.lock().await.take();
         self.queue.stop_accepting();
+        self.asks.cancel_all_pending();
 
         let Some(mut running) = running else {
-            self.idempotency.clear();
             return;
         };
+        running.sweep_handle.abort();
 
         if let Some(tx) = running.shutdown_tx.take() {
             let _ = tx.send(());
@@ -181,7 +218,6 @@ impl NoticerPlugin {
             let _ = running.server_handle.await;
         }
 
-        self.idempotency.clear();
         tracing::info!("noticer HTTP server stopped");
     }
 }
@@ -201,12 +237,15 @@ impl PluginHandler for Handler {
         }
         self.plugin
             .runtime
-            .set_ready(Arc::new(host), ack.connection, ack.rooms);
+            .set_ready(Arc::new(host), ack.self_id, ack.connection, ack.rooms);
         self.plugin.start_services().await;
     }
 
     async fn on_connection_state(&self, _host: HostClient, state: ConnectionState) {
         self.plugin.runtime.set_connection(state);
+        self.plugin
+            .asks
+            .cancel_unready(self.plugin.runtime.is_client_ready());
     }
 
     async fn on_rooms_updated(&self, _host: HostClient, rooms: Vec<Room>) {
@@ -217,7 +256,22 @@ impl PluginHandler for Handler {
         if self.plugin.stopped.load(Ordering::Acquire) {
             return;
         }
-        commands::handle_message(&self.plugin.config, &self.plugin.runtime, &host, &msg).await;
+        self.plugin.asks.receive(&AskInbound::from(&msg));
+        commands::handle_message(
+            &self.plugin.config,
+            &self.plugin.runtime,
+            &self.plugin.asks,
+            &host,
+            &msg,
+        )
+        .await;
+    }
+
+    async fn on_delete_message(&self, _host: HostClient, delete: DeleteMessage) {
+        if self.plugin.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        self.plugin.asks.note_recalled(&delete.msg_id);
     }
 
     async fn on_shutdown(&self, _host: HostClient, shutdown: Shutdown) {
@@ -249,6 +303,9 @@ async fn main() -> anyhow::Result<()> {
         version: VERSION.into(),
         subscribe: Subscribe {
             commands: vec![commands::COMMAND.into()],
+            // 提问需要看到所有入站消息；系统消息不订阅（等价于忽略），撤回走 delete 事件。
+            all_messages: true,
+            delete_messages: true,
             connection_events: true,
             rooms_events: true,
             ..Subscribe::default()

@@ -1,5 +1,18 @@
 # 插件市场更新日志
 
+## 2026-12-15 `noticer-ext` 升级到 Noticer 0.5.0 单账号协议，支持 `/v1/ask` 提问与 SSE
+
+- `noticer-ext`（**0.4.2 → 0.5.0**）：
+  - - 新配置格式 `[noticer]`：`token` 为单账号 Bearer 令牌（必填），`host`/`port`、`queue_capacity`、`send_timeout_seconds`、`retry_attempts`、`retry_delay_seconds` 与 `max_body_size_bytes`、`max_image_size_bytes`、`max_image_count`、`max_total_image_size_bytes`、`max_queued_image_bytes`、`idempotency_ttl_seconds`、`idempotency_max_entries` 的默认值和硬上限对齐 CPUI 内建 Noticer；房间写在 `[noticer.rooms.<别名>]` 的 `room_id`/`description`。显式 `enabled = false` 时不启动 HTTP 服务。示例见 [noticer.toml](docs/examples/noticer.toml)。
+  - - 旧 `[main]`/`[rooms]` 配置继续有效：`auth_token` 与 `direct_token` 都作为同一账号的兼容令牌，两枚都为空时保持旧版免鉴权；房间 `id`/`desc` 与 `room_id`/`description` 两种写法都接受。配置校验失败只记录脱敏日志并跳过 HTTP 启动，不影响插件进程与 `/noticer` 命令回复。
+  - - HTTP 对齐 0.5.0：新增 `GET /config`；`GET /status` 新增 `account`（uin/authenticated/online/identity_confirmed/rooms_ready/room_count/ready）、`limits`、房间 `in_directory`、`config_endpoint`，保留 `client_ready` 兼容旧客户端；`GET /ready` 同时要求客户端就绪与队列可用。除 `/`、`/health`、`/ready` 外的端点统一使用 `Authorization: Bearer <token>`，错误体统一为 `{"status":"error","error":{"code","message"},"request_id"}`。
+  - - 发送链路：`/v1/send`、`/v1/send/direct` 使用同一账号令牌，直发校验 `room_id` 在当前会话目录内；严格字段白名单、图片文件头与声明 MIME 一致、按配置限额校验、`Idempotency-Key` 同键同内容复用任务/不同内容 409、可配 TTL 与条数上限。宿主明示失败按配置重试；发送超时返回 `504 outcome_unknown` 且不重试；宿主通道关闭直接 `500 send_failed`。单次发送图片超过 8 MiB 仍落临时文件绕开 stdio 帧上限。
+  - - 新增提问式上报：`POST /v1/ask`、`POST /v1/ask/direct` 支持 `responders`（正整数 QQ 白名单）与 `timeout_seconds`（默认 300 秒、最长 24 小时），成功响应带 `ask_id`；同房间已有未决提问返回 `409 ask_pending`，容量满返回 `429 too_many_asks`。`GET /v1/asks/{id}` 返回完整快照；`GET /v1/asks/{id}/events` 为 SSE 快照流（先推当前快照、变化重推、终态后关闭）；`POST /v1/asks/{id}/cancel` 取消未决提问且重复调用幂等。
+  - - 回复匹配：插件新增订阅 `all_messages` 与 `delete_messages`。机器人自发回显按房间 FIFO 绑定提问消息 ID（普通发送与 `/noticer` 命令回复也登记出站记录）；群聊只认引用该提问消息的回复，私聊认待答期间对端下一条消息；`responders` 之外、已撤回的消息不算回复；首条有效回复定案。宿主连接断开或停机时未决提问转为 `cancelled`，TTL 到期转为 `expired`。
+  - - 保留旧兼容入口 `POST /send`（旧错误体 `{"error": ...}` 与弃用 `room_id` 路由）以及群聊 `/noticer`、`/noticer help` 命令，帮助文案更新到 0.5.0。
+  - - 与 CPUI 内建版本的差异：外部插件进程只绑定一个宿主账号，不支持多账号与跨账号隔离；`account` 字段由握手与连接事件近似；系统消息不订阅即天然忽略，隐藏消息没有等价事件；宿主对每条消息回调并发调度，回显绑定依赖消息到达顺序。
+  - - 验证：`cargo fmt -p noticer-ext`、`cargo clippy -p noticer-ext --all-targets`、`cargo test -p noticer-ext`（状态/配置/发送/幂等重试、提问匹配与 SSE、旧配置迁移、队列背压与优雅停机、stdio 握手与宿主发送回执）。
+
 ## 2026-12-15 修复 `codex-ext` 套餐识别与固定 DSH 账号，并移除旧 Python 实现
 
 - `codex-ext`（**0.1.0 → 0.1.1**）：

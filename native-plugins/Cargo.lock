@@ -1246,15 +1246,16 @@ dependencies = [
 
 [[package]]
 name = "noticer-ext"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "axum",
  "base64",
+ "chrono",
  "clap",
  "ext-common",
- "hex",
+ "futures-util",
  "ica-ext-sdk",
  "reqwest",
  "serde",

@@ -1,0 +1,28 @@
+# Noticer 0.5.0 服务配置示例（复制到 plugins/noticer.plugins.toml 的 args 所指向的配置文件）。
+# 旧版 [main] + [rooms] 配置仍兼容，无需立即迁移。
+
+[noticer]
+host = "127.0.0.1"
+port = 10020
+# 单账号 Bearer 令牌；与 noticer-progress skill 本地配置 noticer.bridges.<名称>.token 一致。
+token = "请填写强随机令牌"
+# 以下均为可选，默认值即 CPUI 内建 Noticer 的默认值
+# queue_capacity = 256
+# send_timeout_seconds = 60
+# retry_attempts = 3
+# retry_delay_seconds = 1.0
+# max_body_size_bytes = 75497472
+# max_image_size_bytes = 8388608
+# max_image_count = 9
+# max_total_image_size_bytes = 50331648
+# max_queued_image_bytes = 134217728
+# idempotency_ttl_seconds = 600
+# idempotency_max_entries = 2048
+
+[noticer.rooms.notice]
+room_id = -10001
+description = "项目提醒群"
+
+[noticer.rooms.bot]
+room_id = -10002
+description = "机器人日常群"

@@ -2,18 +2,20 @@
 
 use ica_ext_sdk::{HostClient, NewMessage, SendMessage};
 
-use crate::{config::Config, queue::RuntimeState};
+use crate::ask::AskStore;
+use crate::config::Config;
+use crate::queue::RuntimeState;
 
 pub const COMMAND: &str = "/noticer";
 
 pub fn format_status_reply(config: &Config, client_ready: bool) -> String {
     let rooms_info = if config.rooms.is_empty() {
-        "(暂无已配置的房间，请在配置文件中设置 [rooms])".to_owned()
+        "(暂无已配置的房间，请在配置文件中设置 [noticer.rooms])".to_owned()
     } else {
         config
             .rooms
             .iter()
-            .map(|(name, entry)| format!("{name}: ✅ {} ({})", entry.id, entry.desc))
+            .map(|(name, room)| format!("{name}: ✅ {} ({})", room.room_id, room.description))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -21,11 +23,13 @@ pub fn format_status_reply(config: &Config, client_ready: bool) -> String {
     format!(
         "📡 Noticer 本地提醒服务\n\
          服务地址: http://{}:{}\n\
+         协议版本: {}\n\
          客户端就绪: {}\n\
          ---\n\
          {rooms_info}",
-        config.host,
-        config.port,
+        config.settings.host,
+        config.settings.port,
+        crate::API_VERSION,
         if client_ready { "✅" } else { "❌" },
     )
 }
@@ -37,30 +41,36 @@ pub fn format_help_reply(config: &Config) -> String {
         config
             .rooms
             .iter()
-            .filter(|(_, entry)| entry.id != 0)
-            .map(|(name, entry)| format!("  {name} - {}", entry.desc))
+            .map(|(name, room)| format!("  {name} - {}", room.description))
             .collect::<Vec<_>>()
             .join("\n")
     };
 
     format!(
-        "📖 Noticer 使用帮助\n\
-         发送: curl -X POST http://{}:{}/send \\\n\
-           -H 'Content-Type: application/json' \\\n\
+        "📖 Noticer 使用帮助（0.5.0 单账号协议）\n\
+         发送: curl -X POST http://{}:{}/v1/send \\\n\
+           -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \\\n\
            -d '{{\"room\": \"notice\", \"message\": \"hello\"}}'\n\
          图片: JSON 可加 image 字段，支持 data URL 或 base64 对象\n\
            {{\"room\":\"notice\",\"message\":\"日报\",\"image\":{{\"base64\":\"...\",\"type\":\"image/png\"}}}}\n\
+         提问: POST /v1/ask 后读取 GET /v1/asks/{{id}}/events（SSE 快照流）\n\
          文档: curl http://{}:{}/\n\
-         状态: curl http://{}:{}/status\n\
+         状态: curl -H 'Authorization: Bearer <token>' http://{}:{}/status\n\
          可用 room 名:\n\
          {rooms_text}",
-        config.host, config.port, config.host, config.port, config.host, config.port,
+        config.settings.host,
+        config.settings.port,
+        config.settings.host,
+        config.settings.port,
+        config.settings.host,
+        config.settings.port,
     )
 }
 
 pub async fn handle_message(
     config: &Config,
     runtime: &RuntimeState,
+    asks: &AskStore,
     host: &HostClient,
     msg: &NewMessage,
 ) {
@@ -80,7 +90,10 @@ pub async fn handle_message(
         text: Some(reply),
         images: Vec::new(),
     };
+    // 命令回复同样是机器人的出站消息，登记进回显 FIFO 以免抢占提问回显的绑定。
+    asks.note_outbound(msg.room_id, None);
     if let Err(err) = host.send_message(send).await {
+        asks.forget_outbound(msg.room_id, None);
         tracing::warn!(room_id = msg.room_id, %err, "noticer：回复命令消息失败");
     }
 }
