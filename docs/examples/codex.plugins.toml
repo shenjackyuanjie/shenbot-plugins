@@ -1,13 +1,12 @@
-# 真机验收时复制本文件到插件目录并命名为 codex.plugins.toml。
-# 注意：只要 plugins/ 下存在 codex.plugins.toml（即使 enabled = false），
-# 宿主都会保留 codex ID 并跳过同名 Python 插件 codex.py。
+# 复制本文件到插件目录并命名为 codex.plugins.toml（本地忽略文件，按本机路径修改）。
+# 宿主按清单加载 Rust 原生外部插件 codex-ext；旧 Python 插件 codex.py 已移除。
 enabled = true
 
 # 指向 release 产物；宿主会在 shadow_dir 下生成运行副本。
 binary = 'D:\githubs\ica\ica-plugin\native-plugins\target\release\codex-ext.exe'
 working_dir = 'D:\githubs\ica\ica-plugin\native-plugins'
 
-# 配置文件兼容原 Python 插件的 [main] 结构（例如指向本地 config/codex.toml）。
+# 配置文件沿用既有 config/codex.toml 的 [main] 结构。
 args = ["--config", 'D:\githubs\ica\ica-plugin\config\codex.toml']
 
 # 长耗时生图 + PG 状态机：热切时新版立即接管，旧版把在途生图跑完回图后退场。

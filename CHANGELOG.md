@@ -1,5 +1,12 @@
 # 插件市场更新日志
 
+## 2026-12-15 修复 `codex-ext` 套餐识别与固定 DSH 账号，并移除旧 Python 实现
+
+- `codex-ext`（**0.1.0 → 0.1.1**）：
+  - `/codex check` 与额度提醒把 `Prolite`、`pro_lite`、`pro lite`、`Pro-Lite` 等写法识别为 `Pro Lite`；未收录的新档位按词首字母大写展示，缺失或无法识别才显示“未知”。
+  - `[main]` 新增可选 `dsh_account_email`：填写后按 DSH 账号库的 `credential.email`（忽略首尾空白与 ASCII 大小写）固定查询该账号，不再跟随 `activeId`；找不到、命中多个账号、登录态不完整或已过期时直接报错，不回退其他账号。群消息与日志不输出邮箱，输出标题为“Codex 订阅（DSH 指定账号）”，提醒基准按实际选中的账号隔离；留空保持跟随 DSH 当前账号。
+- 移除已停用的旧 Python 实现 `plugins/codex.py_disable`、`plugins/codex_support/` 及 5 个旧测试（`test_codex.py`、`test_codex_poll.py`、`test_codex_clients.py`、`test_codex_image_flow.py`、`test_codex_archive.py`），Codex 功能仅保留原生 `codex-ext`；同步更新使用说明、清单模板注释与验证命令。
+
 ## 2026-12-09 `query-ext` 支持邀测链接自动解析与正文链接提取，并移除旧 `hm_market.py_disable`
 
 - `query-ext`（`hm_market` **0.9.4 → 0.10.0**）：

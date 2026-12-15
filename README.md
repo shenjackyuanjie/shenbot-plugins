@@ -38,7 +38,7 @@
 
 | 二进制 | 插件 ID | 替代的旧 Python 插件 | 清单模板 | 热切模式 |
 | --- | --- | --- | --- | --- |
-| `codex-ext` | `codex` | [codex.py_disable](plugins/codex.py_disable) | [codex.plugins.toml](docs/examples/codex.plugins.toml) | `overlap` |
+| `codex-ext` | `codex` | —（旧 Python 实现已移除） | [codex.plugins.toml](docs/examples/codex.plugins.toml) | `overlap` |
 | `noticer-ext` | `noticer` | [noticer.py_disable](plugins/noticer.py_disable) | [noticer.plugins.toml](docs/examples/noticer.plugins.toml) | `serial` |
 | `admin-ext` | `admin` | [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable)、[sign.py_disable](plugins/sign.py_disable) | [admin.plugins.toml](docs/examples/admin.plugins.toml) | `serial` |
 | `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)（原 `hm_market.py` 已移除） | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
@@ -51,8 +51,8 @@ cargo build --release --manifest-path native-plugins/Cargo.toml
 
 ## 插件文档
 
-- Codex 订阅与生图（旧 [codex.py](plugins/codex.py_disable) 已归档停用，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，只读复用 DSH 当前账号，
-  显示套餐、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
+- Codex 订阅与生图（旧 Python 实现已移除，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，默认只读复用 DSH 当前账号，也可用 `dsh_account_email` 固定查询指定账号，
+  显示套餐（含 Pro Lite 等新档位）、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
   额度上涨报告 reset，上次余额不为 0% 时附上“浪费了xx%额度😭”。
   配置和 DSH 离线/重启行为见 [使用说明](docs/codex.md)；原生外部插件清单模板见 [docs/examples/codex.plugins.toml](docs/examples/codex.plugins.toml)。
 - DeepSeek 监测（旧 [ds_monitor.py](plugins/ds_monitor.py_disable) 已归档停用，现行使用原生外部插件）：运行副本、命令、更新回滚与发布熔断见

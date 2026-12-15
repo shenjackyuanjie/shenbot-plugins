@@ -107,10 +107,16 @@ pub fn now_unix_secs() -> f64 {
 
 pub fn read_login(settings: &Settings) -> Result<Login, QueryError> {
     let path = settings.resolve_dsh_credentials_path();
-    read_login_from_path(&path, now_unix_secs())
+    read_login_from_path(&path, now_unix_secs(), &settings.dsh_account_email)
 }
 
-pub fn read_login_from_path(path: &Path, now_secs: f64) -> Result<Login, QueryError> {
+/// 读取 DSH 账号库。`pinned_email` 非空时只按 `credential.email` 匹配（忽略首尾空白与 ASCII 大小写）
+/// 并固定使用该账号；为空时沿用 `activeId`。两种模式失败后都不会回退到其他账号。
+pub fn read_login_from_path(
+    path: &Path,
+    now_secs: f64,
+    pinned_email: &str,
+) -> Result<Login, QueryError> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -173,58 +179,102 @@ pub fn read_login_from_path(path: &Path, now_secs: f64) -> Result<Login, QueryEr
             "DSH Codex 账号库格式不兼容，请更新查询插件。",
         ));
     }
-    let active_id = payload
-        .get("activeId")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
     let accounts = payload
         .get("accounts")
         .and_then(|v| v.as_sequence())
         .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
 
-    let selected: Vec<&serde_norway::Mapping> = accounts
-        .iter()
-        .filter_map(|v| v.as_mapping())
-        .filter(|m| m.get("id").and_then(|v| v.as_str()) == Some(active_id))
-        .collect();
+    let pinned_email = pinned_email.trim();
+    let pinned = !pinned_email.is_empty();
+    let selected: Vec<&serde_norway::Mapping> = if pinned {
+        accounts
+            .iter()
+            .filter_map(|v| v.as_mapping())
+            .filter(|account| {
+                account
+                    .get("credential")
+                    .and_then(|v| v.as_mapping())
+                    .and_then(|cred| cred.get("email"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|email| email.trim().eq_ignore_ascii_case(pinned_email))
+            })
+            .collect()
+    } else {
+        let active_id = payload
+            .get("activeId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
+        accounts
+            .iter()
+            .filter_map(|v| v.as_mapping())
+            .filter(|m| m.get("id").and_then(|v| v.as_str()) == Some(active_id))
+            .collect()
+    };
     if selected.len() != 1 {
-        return Err(QueryError::new(
-            "DSH 当前 Codex 账号不可用，请在 DSH 中重新选择账号。",
-        ));
+        let message = if pinned {
+            if selected.is_empty() {
+                "DSH 账号库中未找到 dsh_account_email 配置的账号，请检查该配置或 DSH 账号库。"
+            } else {
+                "DSH 账号库中有多个账号使用 dsh_account_email 配置的邮箱，无法确定要查询哪一个。"
+            }
+        } else {
+            "DSH 当前 Codex 账号不可用，请在 DSH 中重新选择账号。"
+        };
+        return Err(QueryError::new(message));
     }
-    let cred = selected[0]
+    let account = selected[0];
+    let incomplete = |with_help: bool| -> QueryError {
+        let who = if pinned {
+            "DSH 配置账号"
+        } else {
+            "DSH 当前账号"
+        };
+        let message = if with_help {
+            format!("{who}的 Codex 登录态不完整。{LOGIN_HELP}")
+        } else {
+            format!("{who}的 Codex 登录态不完整。")
+        };
+        QueryError::new(message)
+    };
+    let cred = account
         .get("credential")
         .and_then(|v| v.as_mapping())
-        .ok_or_else(|| QueryError::new(format!("DSH 当前 Codex 登录态不完整。{LOGIN_HELP}")))?;
+        .ok_or_else(|| incomplete(true))?;
     if cred.get("type").and_then(|v| v.as_str()) != Some("oauth") {
-        return Err(QueryError::new(format!(
-            "DSH 当前 Codex 登录态不完整。{LOGIN_HELP}"
-        )));
+        return Err(incomplete(true));
     }
     let access = cred
         .get("access")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| QueryError::new(format!("DSH 当前 Codex 登录态不完整。{LOGIN_HELP}")))?;
+        .ok_or_else(|| incomplete(true))?;
     let account_id = cred
         .get("accountId")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| QueryError::new(format!("DSH 当前 Codex 登录态不完整。{LOGIN_HELP}")))?;
+        .ok_or_else(|| incomplete(true))?;
     let expires = cred
         .get("expires")
         .and_then(yaml_f64)
         .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| QueryError::new(format!("DSH 当前 Codex 登录态不完整。{LOGIN_HELP}")))?;
+        .ok_or_else(|| incomplete(true))?;
     if expires <= now_secs * 1000.0 {
-        return Err(QueryError::new(format!(
-            "DSH 的 Codex 登录已过期。{LOGIN_HELP}"
-        )));
+        let message = if pinned {
+            format!("DSH 配置账号的 Codex 登录已过期。{LOGIN_HELP}")
+        } else {
+            format!("DSH 的 Codex 登录已过期。{LOGIN_HELP}")
+        };
+        return Err(QueryError::new(message));
     }
+    let owner_id = account
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or(account_id)
+        .to_owned();
     Ok(Login {
         access: access.to_owned(),
         account_id: account_id.to_owned(),
-        owner_id: active_id.to_owned(),
+        owner_id,
     })
 }
 
@@ -458,10 +508,10 @@ pub fn format_plan_name(plan: Option<&str>) -> String {
     }
 }
 
-pub fn format_usage(usage: &Value, now: f64) -> Result<String, QueryError> {
+pub fn format_usage(usage: &Value, now: f64, account_title: &str) -> Result<String, QueryError> {
     let plan_name = format_plan_name(usage.get("plan_type").and_then(Value::as_str));
     let mut lines = vec![
-        "Codex 订阅（DSH 当前账号）".into(),
+        format!("Codex 订阅（{account_title}）"),
         format!("套餐：{plan_name}"),
     ];
     match usage.get("rate_limit") {
@@ -606,10 +656,23 @@ pub fn quota_changes(
     )
 }
 
+/// 输出标题只说明账号来源，不在群里暴露配置的邮箱或账号标识。
+pub fn subscription_account_title(settings: &Settings) -> &'static str {
+    if settings.dsh_account_email.trim().is_empty() {
+        "DSH 当前账号"
+    } else {
+        "DSH 指定账号"
+    }
+}
+
 pub async fn query_subscription(settings: &Settings) -> Result<String, QueryError> {
     let login = read_login(settings)?;
     let usage = fetch_usage(&login, settings.timeout_seconds).await?;
-    format_usage(&usage, now_unix_secs())
+    format_usage(
+        &usage,
+        now_unix_secs(),
+        subscription_account_title(settings),
+    )
 }
 
 fn usage_error_message(raw: &[u8]) -> String {
@@ -928,25 +991,29 @@ mod tests {
     fn format_usage_recognizes_pro_lite_and_new_plan_tiers() {
         // 接口实际返回的是连写的 Prolite。
         let usage = json!({"plan_type": "Prolite", "rate_limit": null});
-        let text = format_usage(&usage, 1_700_000_000.0).unwrap();
+        let text = format_usage(&usage, 1_700_000_000.0, "DSH 当前账号").unwrap();
         assert!(text.contains("套餐：Pro Lite"), "{text}");
 
         let spaced = json!({"plan_type": " Pro-Lite ", "rate_limit": null});
         assert!(
-            format_usage(&spaced, 0.0)
+            format_usage(&spaced, 0.0, "DSH 当前账号")
                 .unwrap()
                 .contains("套餐：Pro Lite")
         );
 
         let new_tier = json!({"plan_type": "pro_max", "rate_limit": null});
         assert!(
-            format_usage(&new_tier, 0.0)
+            format_usage(&new_tier, 0.0, "DSH 当前账号")
                 .unwrap()
                 .contains("套餐：Pro Max")
         );
 
         let missing = json!({"rate_limit": null});
-        assert!(format_usage(&missing, 0.0).unwrap().contains("套餐：未知"));
+        assert!(
+            format_usage(&missing, 0.0, "DSH 当前账号")
+                .unwrap()
+                .contains("套餐：未知")
+        );
     }
 
     #[test]
@@ -968,21 +1035,68 @@ records:
             type: oauth
             access: tok-1
             accountId: org-1
+            email: first@example.com
             expires: 9999999999000
         - id: acc-2
           credential:
             type: oauth
             access: tok-2
             accountId: org-2
+            email: second@example.com
+            expires: 2000000
+        - id: acc-3
+          credential:
+            type: oauth
+            access: tok-3
+            accountId: org-3
+            email: second@example.com
+            expires: 9999999999000
+        - id: acc-4
+          credential:
+            type: oauth
+            access: tok-4
+            accountId: org-4
+            email: expired@example.com
             expires: 2000000
 "#;
         std::fs::write(&cred_path, yaml).unwrap();
-        let ok = read_login_from_path(&cred_path, 1000.0).unwrap();
+        let ok = read_login_from_path(&cred_path, 1000.0, "").unwrap();
         assert_eq!(ok.owner_id, "acc-2");
         assert_eq!(ok.account_id, "org-2");
 
-        let expired = read_login_from_path(&cred_path, 2500.0).unwrap_err();
+        let expired = read_login_from_path(&cred_path, 2500.0, "").unwrap_err();
         assert!(expired.message.contains("已过期"));
+
+        // 指定邮箱时忽略 activeId 与大小写/首尾空白，且 owner_id 使用实际选中的账号。
+        let pinned = read_login_from_path(&cred_path, 1000.0, "  FIRST@Example.COM ").unwrap();
+        assert_eq!(pinned.owner_id, "acc-1");
+        assert_eq!(pinned.account_id, "org-1");
+
+        let missing = read_login_from_path(&cred_path, 1000.0, "nobody@example.com").unwrap_err();
+        assert!(
+            missing.message.contains("dsh_account_email"),
+            "{}",
+            missing.message
+        );
+        assert!(!missing.message.contains("nobody@example.com"));
+
+        let duplicate = read_login_from_path(&cred_path, 1000.0, "second@example.com").unwrap_err();
+        assert!(
+            duplicate.message.contains("多个账号"),
+            "{}",
+            duplicate.message
+        );
+
+        // 指定账号过期时报过期，不回退到仍有效的 activeId 账号。
+        let expired_pinned =
+            read_login_from_path(&cred_path, 2500.0, "expired@example.com").unwrap_err();
+        assert!(
+            expired_pinned.message.contains("配置账号"),
+            "{}",
+            expired_pinned.message
+        );
+        assert!(expired_pinned.message.contains("已过期"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

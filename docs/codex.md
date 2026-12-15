@@ -1,10 +1,10 @@
 # Codex 订阅查询
 
-原 Python 插件 [codex.py](../plugins/codex.py_disable)（版本 **0.8.1**）已归档停用；现行使用本仓库 [native-plugins/codex](../native-plugins/codex/README.md) 中的 Rust 原生外部进程插件 `codex-ext`，原生插件清单模板见 [codex.plugins.toml](examples/codex.plugins.toml)。
+现行实现是本仓库 [native-plugins/codex](../native-plugins/codex/README.md) 中的 Rust 原生外部进程插件 `codex-ext`，原生插件清单模板见 [codex.plugins.toml](examples/codex.plugins.toml)。旧 Python 插件 `codex.py`、`codex_support` 及其测试已移除。
 
-在白名单群中发送完整命令 `/codex check`，查询 **DSH 当前选中的 Codex 账号**：
+在白名单群中发送完整命令 `/codex check`，默认查询 **DSH 当前选中的 Codex 账号**；配置 `dsh_account_email` 后固定查询该邮箱对应的 DSH 账号（见下文配置）：
 
-- 套餐档位，例如 Plus、Pro；
+- 套餐档位，例如 Plus、Pro、Pro Lite（接口返回 `Prolite`、`pro_lite` 等写法均可识别）；未收录的新档位按词首字母大写展示，缺失或无法识别才显示“未知”；
 - 5 小时、每周的剩余与已用百分比；窗口按接口实际时长识别；
 - 额度重置时间及剩余时长，例如 `重置：2026-10-30 01:10:39（还剩 6 天 0 小时 5 分钟）`；
 - 查询时间固定为 UTC+8；倒计时基于同一次查询时间计算，精确到分钟；不足一分钟和重置时间已到时分别提示，未知时间不推算；
@@ -15,18 +15,19 @@
 
 私聊、其他群、Bot 自己的消息不响应查询或帮助。白名单群内的成员均可使用，不额外要求 Bot 管理员。
 
-`/codex check` 始终查询 DSH 当前 Codex 订阅的额度与重置时间，与生图/文本后端的选择无关。
+`/codex check` 始终查询所选用 DSH 账号的 Codex 订阅额度与重置时间（默认跟随 DSH 当前账号，可配置固定账号），与生图/文本后端的选择无关。
 OpenAI API 的计费是另一条链路：费用和账单在 OpenAI 控制台核对，插件不查询 API 余额，
 也不会把订阅额度当成 API 余额展示。
 
 ## 复用方式
 
-插件每次只读 DSH_HOME 下已有的 `.credentials.yaml`，按
-`records["codex-subscription/accounts"].payload.activeId` 选择当前账号，
-复用内存中的 access token 向 DSH 本身使用的官方 `wham/usage` 接口发起 GET。
+插件每次只读 DSH_HOME 下已有的 `.credentials.yaml`：未配置 `dsh_account_email` 时按
+`records["codex-subscription/accounts"].payload.activeId` 选择当前账号；配置后改为按账号的
+`credential.email` 精确匹配（忽略首尾空白和 ASCII 大小写）且要求唯一命中，不再看 `activeId`。
+选定账号后复用其内存中的 access token 向 DSH 使用的官方 `wham/usage` 接口发起 GET。
 
 **不创建账号、不增加登录流程、不保存或刷新 Token、不写 DSH 配置、不启动模型会话。**
-不读取 CC Switch / Codex CLI 的另一套登录，也不会失败后静默切到别的账号。
+不读取 CC Switch / Codex CLI 的另一套登录，也不会失败后静默切到别的账号：指定的邮箱不存在、命中多个账号、登录态不完整或已过期时直接报错并提示检查配置或重新登录，不回退到当前账号。
 账号文件读取兼容当前 DSH credentials v1、dsh-codex-subscription accounts vault v1
 （本机验证的订阅插件为 3.1.4）；格式改变时提示更新，不猜测其他记录。
 
@@ -63,13 +64,7 @@ HTTP 请求拒绝重定向，避免向其他服务转发认证。支持系统和
 
 ## 配置
 
-先在 **Bot 所用 Python 环境** 安装新增依赖 PyYAML，或更新完整依赖：
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-加载插件后，宿主在当前插件配置目录生成 `codex.toml`。配置示例：
+原生插件沿用 `config/codex.toml` 的 `[main]` 结构；`plugins/codex.plugins.toml` 通过 `--config` 指向它。配置示例：
 
 ```toml
 [main]
@@ -80,6 +75,9 @@ alert_groups = [123456789]
 # 已登录 DSH 的数据根目录，不是 profiles/web，也不是插件安装目录。
 # 留空依次使用 Bot 进程的 DSH_HOME 环境变量、当前用户 ~/.dsh。
 dsh_home = "D:/path/to/existing-dsh-home"
+# 可选：固定查询 DSH 账号库里 credential.email 等于该值的账号；留空跟随 DSH 当前账号（activeId）。
+# 匹配忽略首尾空白与大小写；找不到、重复或该账号登录过期时直接报错，不会换用其他账号。
+dsh_account_email = "user@example.com"
 timeout_seconds = 15
 cooldown_seconds = 15
 
@@ -99,14 +97,14 @@ openai_proxy = "http://127.0.0.1:7897"
 openai_usage_api_key = "sk-admin-..."
 ```
 
-修改后通过宿主重载 `codex` 插件。真实群号与本机路径只放本地、Git 忽略的配置，
+修改后通过宿主重载 `codex` 插件。配置固定账号后，`/codex check` 与自动提醒都查询该账号，输出标题为「Codex 订阅（DSH 指定账号）」，不在群里暴露邮箱；提醒基准按实际选中的账号 ID 隔离。真实群号、邮箱与本机路径只放本地、Git 忽略的配置，
 不要硬编码进插件或公共文档。`allowed_groups` 支持多个群，每群分别记录提醒进度，
 某个群发送失败不会让其他群重复收到已受理的提醒。`alert_groups` 把自动提醒限制到指定群：
 白名单里其他群仍可手动 `/codex check`，但不会收到每两分钟的额度变动提醒。Bot 运行用户需要有权限读取同一份 DSH 登录文件。
 
 配置范围：超时 1–60 秒；查询冷却 1–3600 秒；默认均为 15 秒。
 并发命令共用一个查询槽位，避免同时请求；收到 HTTP 429 时遵守 Retry-After。
-不缓存额度，冷却结束后的命令重新读取当前账号和实时额度。
+不缓存额度，冷却结束后的命令重新读取 DSH 登录文件（跟随当前账号或匹配配置的指定账号）和实时额度。
 
 ## OpenAI API 用量（可选）
 
@@ -180,14 +178,12 @@ DSH 恢复后不需要重新配置插件；只要它仍使用原来的数据目�
 套餐档位不等于订阅到期日或续费日，接口未返回的字段不推算。额度百分比也不是绝对剩余 token 数。
 窗口缺失显示“未返回”，不显示成 0。
 
-离线回归（不访问真实登录文件、不调用远端接口、不发送 QQ 消息）：
+离线回归（不访问真实登录文件、不调用远端接口、不发送 QQ 消息）在 `native-plugins` 目录运行：
 
 ```powershell
-uv run --no-project --no-cache --python 3.12 --with pyyaml -m unittest discover -s tests -p "test_codex*.py" -v
-ruff check plugins/codex.py tests/test_codex.py tests/test_codex_poll.py
+cargo test -p codex-ext
 ```
 
-仅保留关键业务回归：当前账号选择与只读复用、过期登录、实际额度摘要及倒计时、群白名单、
-本地帮助及权限、单查询失败恢复、上游限流、跨档去重、上涨 reset 与未用额度、重置/切账号、
-轮询失败保留基准、多群独立发送进度，以及两分钟调度与旧插件代停止。
+仅保留关键业务回归：套餐识别与未知档位展示、指定邮箱/当前账号选择与过期登录、额度摘要、
+跨档去重与上涨 reset、命令解析、审核裁决、后端参数校验，以及宿主协议冒烟。
 不为每种时间单位、提示文案、HTTP 错误码或模拟线程故障分别堆测试。

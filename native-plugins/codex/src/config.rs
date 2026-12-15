@@ -30,6 +30,7 @@ struct RawMainConfig {
     allowed_groups: Vec<i64>,
     alert_groups: Vec<i64>,
     dsh_home: String,
+    dsh_account_email: String,
     timeout_seconds: u64,
     cooldown_seconds: u64,
     pg_connection: String,
@@ -57,6 +58,7 @@ impl Default for RawMainConfig {
             allowed_groups: Vec::new(),
             alert_groups: Vec::new(),
             dsh_home: String::new(),
+            dsh_account_email: String::new(),
             timeout_seconds: 15,
             cooldown_seconds: 15,
             pg_connection: String::new(),
@@ -85,6 +87,8 @@ pub struct Settings {
     pub allowed_groups: BTreeSet<i64>,
     pub alert_groups: BTreeSet<i64>,
     pub dsh_home: String,
+    /// 非空时固定查询 DSH 账号库里 credential.email 匹配的账号，不再跟随 activeId。
+    pub dsh_account_email: String,
     pub timeout_seconds: u64,
     pub cooldown_seconds: u64,
     pub pg_connection: String,
@@ -232,6 +236,7 @@ impl Settings {
                 allowed_groups,
                 alert_groups,
                 dsh_home: raw.dsh_home,
+                dsh_account_email: raw.dsh_account_email.trim().to_owned(),
                 timeout_seconds: raw.timeout_seconds,
                 cooldown_seconds: raw.cooldown_seconds,
                 pg_connection: raw.pg_connection,
@@ -376,6 +381,7 @@ mod tests {
         let toml = r#"
 [main]
 allowed_groups = [-123456, 789]
+dsh_account_email = "  account@example.com  "
 pg_connection = "postgresql://user:supersecret@localhost/db"
 deepseek_api_key = "ds-secret-key"
 openai_text_api_key = "sk-text-secret"
@@ -392,7 +398,9 @@ text_backend = "openai"
             vec![789, 123456]
         );
         assert_eq!(settings.alert_groups, settings.allowed_groups);
+        assert_eq!(settings.dsh_account_email, "account@example.com");
         let debug_text = format!("{settings:?}");
+        assert!(!debug_text.contains("account@example.com"));
         for secret in [
             "supersecret",
             "ds-secret-key",

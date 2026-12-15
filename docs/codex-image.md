@@ -271,13 +271,11 @@ Key 只进入请求头，不进入日志、异常文本、PG 存档、回执或�
 缺少连接时，生图命令会明确提示不可用，其他额度查询功能不受影响。
 
 
-普通测试不读取真实连接。显式执行 PG 业务验证时，在插件仓库中运行：
+原生实现的离线回归在 `ica-plugin/native-plugins` 下运行，不读取真实数据库连接、不调用真实外部服务：
 
 ~~~powershell
-$env:CODEX_TEST_PG_CONFIG = (Resolve-Path config/codex.toml).Path
-uv run --no-project --no-cache --python 3.12 --with-requirements requirements.txt -m unittest discover -s tests -p test_codex_archive.py -v
+cargo test -p codex-ext
 ~~~
 
-测试只读取该本地配置中的连接串，在随机 codex_test schema 使用虚构主体和内存构造的小图片。
-覆盖 direct 单审输入绑定与润色双审闸门、跨群隔离、并发一次性确认、不确定结果不重新生成、重启后取回图片及认证字段剔除；
-结束前核对 schema 名称，只删除本测试创建的 schema，不触碰正式 codex 或 DSH 的表。
+现有 Rust 测试覆盖归档脱敏、冻结执行配置与请求守卫、审核裁决、命令解析、后端参数校验等关键规则。
+旧 Python 实现及其 `test_codex_archive.py` 等 PG 回归测试已随旧插件一起移除；需要数据库联调时使用独立测试库和虚构数据，不触碰正式 codex schema。

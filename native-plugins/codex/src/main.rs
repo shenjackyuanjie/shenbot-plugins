@@ -20,6 +20,7 @@ use codex_ext::{
     quota::{
         POLL_SECONDS, QuotaSnapshot, UsageCache, fetch_usage, format_usage, now_unix_secs,
         openai_usage_section, query_subscription, quota_changes, quota_snapshot, read_login,
+        subscription_account_title,
     },
 };
 use ext_common::HostLogLayer;
@@ -299,7 +300,11 @@ impl CodexPlugin {
         let result: Result<(), codex_ext::quota::QueryError> = async {
             let login = read_login(&self.settings)?;
             let usage = fetch_usage(&login, self.settings.timeout_seconds).await?;
-            let summary = format_usage(&usage, now_unix_secs())?;
+            let summary = format_usage(
+                &usage,
+                now_unix_secs(),
+                subscription_account_title(&self.settings),
+            )?;
             let owner_key = if login.owner_id.is_empty() {
                 &login.account_id
             } else {
