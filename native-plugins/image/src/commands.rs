@@ -1,0 +1,257 @@
+//! 命令解析、选项剥离与帮助文本。
+
+use std::collections::BTreeMap;
+
+use crate::image_service::{IMAGE_BACKGROUNDS, IMAGE_QUALITIES};
+
+pub const COMMAND: &str = "/image";
+
+pub const IMAGE_HELP: &str = "生图速查\n\
+/image gpt [--max] <描述>：审核润色后等待确认；引用图片可改图。\n\
+/image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
+/image confirm|cancel|status [编号]：确认、取消、查看。\n\
+/image set [编号] --model flare|sunburst；--max = Sunburst + 质量 max。\n\
+Flare：最快日常生图；Sunburst：能力最强，侧重精细编辑。\n\
+完整命令、参数与规则：/image help";
+
+pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
+【生成与确认】\n\
+/image gpt <描述> [参数]：前审 → 润色 → 后审 → 预览，确认后生成。\n\
+/image gpt direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
+引用带图片的消息就能改图，最多 5 张；请确保引用的消息里有图片。\n\
+/image confirm|cancel|status [编号]：确认、取消或查看任务（只有一个待确认任务时可省略编号）。\n\
+草稿 10 分钟内有效，按预览中的后端和参数生成。\n\
+【确认前调整】\n\
+/image set [编号] <参数>：在确认前修改指定参数。\n\
+/image attach [编号]：引用图片追加参考图并重新审核。\n\
+【参数与模型】\n\
+--model flare|sunburst；未指定时新任务沿用默认配置，旧任务保留原模型。\n\
+--max：固定 Sunburst + 质量 max。\n\
+--quality auto/low/medium/high/xhigh/max；--background auto/transparent/opaque。\n\
+--size auto 或 宽x高；尺寸、质量、背景默认 auto。\n\
+Flare：日常高质量生图的最快模型；Sunburst：能力最强的生图与编辑模型，侧重编辑精度。\n\
+【尺寸】\n\
+推荐 1024x1024、1536x1024、1024x1536 或 auto。\n\
+插件支持每边 512–2048 像素（API 模式还需为 16 的倍数），建议优先用推荐尺寸。\n\
+API 官方还要求比例在 1:3～3:1 之间，且总像素在 655360～8294400 之间。\n\
+【重试、权限与计费】\n\
+/image retry <编号>：任务明确失败后可手动重试，沿用原内容（会再次消耗额度）。\n\
+支持在原群由本人操作，或由管理员代办 confirm/cancel/retry。\n\
+实际使用的后端与模型以任务预览为准。\n\
+返回简短速查：/image";
+
+fn check_size(value: &str) -> Option<String> {
+    if value == "auto" {
+        return None;
+    }
+    if let Some((w, h)) = value.split_once('x')
+        && !w.is_empty()
+        && !h.is_empty()
+        && w.bytes().all(|b| b.is_ascii_digit())
+        && h.bytes().all(|b| b.is_ascii_digit())
+        && let (Ok(wn), Ok(hn)) = (w.parse::<u32>(), h.parse::<u32>())
+        && (512..=2048).contains(&wn)
+        && (512..=2048).contains(&hn)
+    {
+        return None;
+    }
+    Some("尺寸需为 auto 或 512–2048 之间的 宽x高，例如 1024x1536。".into())
+}
+
+fn check_option(flag: &str, value: &str) -> Option<String> {
+    match flag {
+        "--size" => check_size(value),
+        "--quality" => {
+            if IMAGE_QUALITIES.contains(&value) {
+                None
+            } else {
+                Some(format!("质量可选：{}。", IMAGE_QUALITIES.join("/")))
+            }
+        }
+        "--background" => {
+            if IMAGE_BACKGROUNDS.contains(&value) {
+                None
+            } else {
+                Some(format!("背景可选：{}。", IMAGE_BACKGROUNDS.join("/")))
+            }
+        }
+        "--model" => {
+            if matches!(value, "flare" | "sunburst") {
+                None
+            } else {
+                Some("模型可选：flare/sunburst。".into())
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn split_image_options(tokens: &[&str]) -> Result<(BTreeMap<String, String>, String), String> {
+    let mut options = BTreeMap::new();
+    let mut rest = Vec::new();
+    let mut idx = 0;
+    let mut use_max = false;
+    while idx < tokens.len() {
+        let token = tokens[idx];
+        if token == "--max" {
+            use_max = true;
+            idx += 1;
+            continue;
+        }
+        if matches!(token, "--size" | "--quality" | "--background" | "--model") {
+            let Some(&value) = tokens.get(idx + 1) else {
+                return Err(format!("{token} 需要一个取值。"));
+            };
+            if let Some(err) = check_option(token, value) {
+                return Err(err);
+            }
+            options.insert(token[2..].to_owned(), value.to_owned());
+            idx += 2;
+            continue;
+        }
+        rest.push(token);
+        idx += 1;
+    }
+    if use_max {
+        options.insert("model".into(), "sunburst".into());
+        options.insert("quality".into(), "max".into());
+    }
+    Ok((options, rest.join(" ").trim().to_owned()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImageCommand {
+    HelpShort,
+    HelpDetailed,
+    Create {
+        direct: bool,
+        prompt: String,
+        options: BTreeMap<String, String>,
+    },
+    Attach {
+        prefix: Option<String>,
+    },
+    Set {
+        prefix: Option<String>,
+        options: BTreeMap<String, String>,
+    },
+    Confirm {
+        prefix: Option<String>,
+    },
+    Cancel {
+        prefix: Option<String>,
+    },
+    Status {
+        prefix: Option<String>,
+    },
+    Retry {
+        prefix: String,
+    },
+}
+
+pub fn parse_command(content: &str) -> Option<Result<ImageCommand, String>> {
+    let mut tokens = content.split_whitespace();
+    if tokens.next()? != COMMAND {
+        return None;
+    }
+    Some(parse_image(&tokens.collect::<Vec<_>>()))
+}
+
+fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
+    if parts.is_empty() {
+        return Ok(ImageCommand::HelpShort);
+    }
+    if parts == ["help"] {
+        return Ok(ImageCommand::HelpDetailed);
+    }
+    let action = parts[0];
+    match action {
+        "retry" => {
+            if parts.len() != 2 || parts[1].len() != 8 {
+                return Err("用法：/image retry <8 位任务编号>（会再次消耗额度）".into());
+            }
+            Ok(ImageCommand::Retry {
+                prefix: parts[1].to_owned(),
+            })
+        }
+        "confirm" | "cancel" | "status" | "attach" => {
+            let prefix = if parts.len() == 1 {
+                None
+            } else if parts.len() == 2 && parts[1].len() == 8 {
+                Some(parts[1].to_owned())
+            } else {
+                return Err(format!(
+                    "用法：/image {action} [8 位任务编号]；只剩一个待确认任务时可省略编号。"
+                ));
+            };
+            let cmd = match action {
+                "confirm" => ImageCommand::Confirm { prefix },
+                "cancel" => ImageCommand::Cancel { prefix },
+                "status" => ImageCommand::Status { prefix },
+                _ => ImageCommand::Attach { prefix },
+            };
+            Ok(cmd)
+        }
+        "set" => {
+            let mut rest_tokens = &parts[1..];
+            let mut prefix = None;
+            if let Some(&first) = rest_tokens.first()
+                && first.len() == 8
+                && first
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                prefix = Some(first.to_owned());
+                rest_tokens = &rest_tokens[1..];
+            }
+            match split_image_options(rest_tokens) {
+                Err(err) => Err(err),
+                Ok((options, rest)) => {
+                    if !rest.is_empty() || options.is_empty() {
+                        Err(
+                            "请至少指定一个要调整的参数：--size / --quality / --background / --model / --max".into(),
+                        )
+                    } else {
+                        Ok(ImageCommand::Set { prefix, options })
+                    }
+                }
+            }
+        }
+
+        "gpt" => {
+            let direct = parts.get(1) == Some(&"direct");
+            let (options, prompt) = split_image_options(&parts[if direct { 2 } else { 1 }..])?;
+            if prompt.is_empty() {
+                return Err("用法：/image gpt [direct] <图片描述>".into());
+            }
+            Ok(ImageCommand::Create {
+                direct,
+                prompt,
+                options,
+            })
+        }
+        _ => Err(IMAGE_HELP.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn max_overrides_model_and_quality_regardless_of_order() {
+        let ImageCommand::Create {
+            direct,
+            prompt,
+            options,
+        } = parse_command("/image gpt direct --max --model flare --quality low 一只纸鹤")
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected create command")
+        };
+        assert!(direct);
+        assert_eq!(prompt, "一只纸鹤");
+        assert_eq!(options.get("model").map(String::as_str), Some("sunburst"));
+        assert_eq!(options.get("quality").map(String::as_str), Some("max"));
+    }
+}

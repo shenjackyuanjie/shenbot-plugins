@@ -34,33 +34,9 @@ OpenAI API 的计费是另一条链路：费用和账单在 OpenAI 控制台核�
 只投影套餐、额度和时间，不向群或日志发送邮箱、账号标识、认证头、原始响应和错误正文。
 HTTP 请求拒绝重定向，避免向其他服务转发认证。支持系统和环境中的 HTTPS 代理。
 
-## 生图与文本后端：订阅 / OpenAI API
+## 绘图已独立
 
-生图（`/codex image`）与文本外审/润色的后端由管理员配置，两条链路可以分别选择：
-
-| 配置 | 订阅模式（默认） | OpenAI API 模式 |
-| --- | --- | --- |
-| `image_backend` | `codex`：Codex 订阅图片接口，消耗订阅额度 | `openai`：api.openai.com 图片接口，按 API 计费 |
-| `text_backend` | `deepseek`：DeepSeek，前审/润色/后审 | `openai`：gpt-6-luna，reasoning.effort=high |
-
-- 两把 Key 严格分用途：`openai_text_api_key` 只用于外审与润色，`openai_image_api_key` 只用于生图，互不借用。
-  它们直接写在本地 `config/codex.toml`（`config*` 已被 gitignore），插件加载时读取；
-  Key 不进入日志、异常文本、PG 存档或回执。
-- 本机直连 api.openai.com 会超时，API 模式需要 `openai_proxy`（例如 `http://127.0.0.1:7897`）；
-  留空则不使用代理。订阅额度查询链路不受该代理配置影响。
-- 切换后端只影响新任务：任务创建时把后端、模型、端点与推理强度冻结进 `jobs.execution_config`，
-  确认和手动重试都按冻结值执行，重载配置不会让已建任务改走另一条计费通道。
-- 创建或确认前调参支持 `--model flare|sunburst`；`--max` 固定为 Sunburst + 质量 max，
-  覆盖同条命令的 model/quality，与顺序无关。不指定时保留原模型；历史空快照默认 Flare，无需数据库迁移。
-  显式选模型只改图片模型，不改后端、端点或审核模型；确认后不能再改，retry 保持确认值。
-- 官方定位：Flare 是日常高质量生图的最快模型；Sunburst 是能力最强的生图与编辑模型，侧重编辑精度。
-- 不做自动重试、自动换模型或自动换后端；上游 401/403/404/429 只停止并按中文错误说明给手动操作建议。
-  本地审核拒绝的任务在任何模式下都不能被普通用户强制重试。
-- 两种后端新任务默认请求 GPT Image 2.6 Flare，`--model` 与 `--max` 选择 2.6 对应模型；保留已支持的 2.5 别名/快照用于冻结任务；
-  其他图片模型直接拒绝，不做兼容或自动切换。校验使用任务冻结模型；API 尺寸宽高仍需能被 16 整除。
-
-订阅接口的模型名仅代表请求值：实测不存在的模型名也能出图，不能据此确认真正切换了版本；
-公共 API 则会拒绝无效模型名。具体速度和尺寸差异见 [2.6 双后端实测](codex-image-26-test.md)。
+请另装 [image-ext](codex-image.md)。`/image gpt` 新建绘图任务，`/image confirm` 确认。旧绘图入口只提示迁移，不再调用模型。
 
 ## 配置
 
@@ -81,17 +57,6 @@ dsh_account_email = "user@example.com"
 timeout_seconds = 15
 cooldown_seconds = 15
 
-# 生图 / 文本后端：codex|openai、deepseek|openai。
-image_backend = "codex"
-text_backend = "deepseek"
-codex_image_model = "gpt-image-2.6-flare"
-# API 模式专用：两把用途独立的 Key 直接写在本地配置里，不要提交。
-openai_text_api_key = "sk-...（外审与润色）"
-openai_image_api_key = "sk-...（生图）"
-openai_base_url = "https://api.openai.com/v1"
-openai_text_model = "gpt-6-luna"
-openai_image_model = "gpt-image-2.6-flare"
-openai_reasoning_effort = "high"
 openai_proxy = "http://127.0.0.1:7897"
 # 可选：组织级已花费查询（需要 Admin key + api.usage.read）；留空则 check 不发额外请求。
 openai_usage_api_key = "sk-admin-..."

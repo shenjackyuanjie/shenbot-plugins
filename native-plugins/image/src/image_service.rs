@@ -21,8 +21,11 @@ use crate::{
     providers::{
         Call, ProviderError, codex_call, deepseek_call, openai_image_call, openai_text_call,
     },
-    quota::{Login, QueryError, read_login},
     transport::TransportError,
+};
+use codex_ext::{
+    config::resolve_dsh_credentials_path,
+    quota::{Login, QueryError, now_unix_secs, read_login_from_path},
 };
 
 pub const MAX_PROMPT_CHARS: usize = 2000;
@@ -693,7 +696,7 @@ impl ImageService {
                 let _ = archive.finish_job(job_id, "failed").await;
                 tracing::warn!(job = short, code = err.code, "review failed");
                 return Err(ImageError::msg(format!(
-                    "任务 {short} 的提示词处理失败\n{}\n可用 /codex status {short} 查看记录。",
+                    "任务 {short} 的提示词处理失败\n{}\n可用 /image status {short} 查看记录。",
                     format_provider_error(&err)
                 )));
             }
@@ -701,7 +704,7 @@ impl ImageService {
                 let _ = archive.finish_job(job_id, "failed").await;
                 tracing::warn!(job = short, code = err.code, "review failed");
                 return Err(ImageError::msg(format!(
-                    "任务 {short} 的提示词处理失败\n{}\n可用 /codex status {short} 查看记录。",
+                    "任务 {short} 的提示词处理失败\n{}\n可用 /image status {short} 查看记录。",
                     format_transport_error(err.code)
                 )));
             }
@@ -727,8 +730,8 @@ impl ImageService {
              后端：{}\n\
              {head}\
              参数：尺寸 {size} / 质量 {quality} / 背景 {background}\n\
-             回复 /codex confirm 开始生成、/codex cancel 取消、/codex set --quality high 调参数。\n\
-             引用带图片的消息发 /codex attach 可以追加参考图；需要指定任务时带上开头的编号。\n\
+             回复 /image confirm 开始生成、/image cancel 取消、/image set --quality high 调参数。\n\
+             引用带图片的消息发 /image attach 可以追加参考图；需要指定任务时带上开头的编号。\n\
              10 分钟内有效。",
             backend_label(execution)
         ))
@@ -811,7 +814,7 @@ impl ImageService {
         Ok(format!(
             "任务 {short} 参数已更新：尺寸 {} / 质量 {} / 背景 {}。\n\
              后端：{}\n\
-             发送 /codex image confirm {short} 开始生成。",
+             发送 /image confirm {short} 开始生成。",
             merged.get("size").map(String::as_str).unwrap_or("auto"),
             merged.get("quality").map(String::as_str).unwrap_or("auto"),
             merged
@@ -831,7 +834,7 @@ impl ImageService {
     ) -> Result<(), ImageError> {
         if retry && prefix.is_none() {
             return Err(ImageError::msg(
-                "重试请指定任务：/codex retry <8 位任务编号>。",
+                "重试请指定任务：/image retry <8 位任务编号>。",
             ));
         }
         let archive = self.archive().await?;
@@ -854,7 +857,11 @@ impl ImageService {
             }
             None
         } else {
-            Some(read_login(&self.settings)?)
+            Some(read_login_from_path(
+                &resolve_dsh_credentials_path(&self.settings.dsh_home),
+                now_unix_secs(),
+                &self.settings.dsh_account_email,
+            )?)
         };
 
         let claimed = if retry {
@@ -987,12 +994,12 @@ impl ImageService {
             let header = format!("任务 {short} 生成失败\n{detail}");
             if code == "CONTENT_REJECTED" {
                 return Err(ImageError::msg(format!(
-                    "{header}\n管理员可发送 /codex retry {short} 强制重试（会再次消耗额度）。"
+                    "{header}\n管理员可发送 /image retry {short} 强制重试（会再次消耗额度）。"
                 )));
             }
             if http_status.is_some_and(|s| (400..=599).contains(&s)) {
                 return Err(ImageError::msg(format!(
-                    "{header}\n发送 /codex retry {short} 可按原内容重试（会再次消耗额度）。"
+                    "{header}\n发送 /image retry {short} 可按原内容重试（会再次消耗额度）。"
                 )));
             }
             if code.starts_with("INVALID_") {
@@ -1001,7 +1008,7 @@ impl ImageService {
                 )));
             }
             return Err(ImageError::msg(format!(
-                "{header}\n请用 /codex status {short} 查看任务记录。"
+                "{header}\n请用 /image status {short} 查看任务记录。"
             )));
         }
 
@@ -1108,7 +1115,7 @@ async fn send_reply_png(
 ) -> Result<(), ImageError> {
     // 优先写临时文件传绝对路径，避免超 ~11 MiB 的 PNG Base64 撞上 16 MiB NDJSON 单行上限。
     let path = std::env::temp_dir().join(format!(
-        "codex-ext-{}-{}.png",
+        "image-ext-{}-{}.png",
         std::process::id(),
         Uuid::new_v4()
     ));
@@ -1137,8 +1144,8 @@ async fn send_reply_png(
     })
     .await
     .map_err(|err| {
-        tracing::warn!(%err, "codex：发送生成图片失败");
-        ImageError::msg("图片已生成但发送到 QQ 失败，可用 /codex status 查看记录。")
+        tracing::warn!(%err, "image：发送生成图片失败");
+        ImageError::msg("图片已生成但发送到 QQ 失败，可用 /image status 查看记录。")
     })
 }
 

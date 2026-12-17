@@ -14,9 +14,8 @@ use std::{
 use async_trait::async_trait;
 use clap::Parser;
 use codex_ext::{
-    commands::{self, ImageCommand, ParsedCommand},
+    commands::{self, ParsedCommand},
     config::Settings,
-    image_service::{GenerationSlots, ImageService, SlotAcquire, send_reply_text},
     quota::{
         POLL_SECONDS, QuotaSnapshot, UsageCache, fetch_usage, format_usage, now_unix_secs,
         openai_usage_section, query_subscription, quota_changes, quota_snapshot, read_login,
@@ -31,7 +30,7 @@ use ica_ext_sdk::{
 use tokio::sync::{Mutex, Notify, RwLock};
 
 #[derive(Parser, Debug)]
-#[command(name = "codex-ext", about = "ICA 外部插件：Codex 订阅与生图")]
+#[command(name = "codex-ext", about = "ICA 外部插件：Codex 订阅额度")]
 struct Cli {
     /// 配置文件路径（支持原 config/codex.toml 的 [main] 结构）
     #[arg(long)]
@@ -87,31 +86,23 @@ impl Drop for TaskGuard {
 
 struct CodexPlugin {
     settings: Arc<Settings>,
-    startup_warnings: Vec<String>,
     stopped: AtomicBool,
     shutdown_notify: Notify,
     connection: RwLock<ConnectionState>,
-    runtime_ids: RwLock<(Option<i64>, Vec<i64>)>,
     query_state: Mutex<QueryState>,
     usage_cache: Mutex<UsageCache>,
-    image_slots: Arc<GenerationSlots>,
     tasks: Arc<TaskTracker>,
 }
 
 impl CodexPlugin {
-    fn new(settings: Arc<Settings>, startup_warnings: Vec<String>) -> Arc<Self> {
-        let image_slots =
-            GenerationSlots::new(settings.image_concurrency, settings.image_queue_limit);
+    fn new(settings: Arc<Settings>) -> Arc<Self> {
         Arc::new(Self {
             settings,
-            startup_warnings,
             stopped: AtomicBool::new(false),
             shutdown_notify: Notify::new(),
             connection: RwLock::new(ConnectionState::default()),
-            runtime_ids: RwLock::new((None, Vec::new())),
             query_state: Mutex::new(QueryState::default()),
             usage_cache: Mutex::new(UsageCache::default()),
-            image_slots,
             tasks: Arc::new(TaskTracker::new()),
         })
     }
@@ -124,7 +115,15 @@ impl CodexPlugin {
         if self.is_stopped() {
             return;
         }
-        if let Err(err) = send_reply_text(host, msg, text).await {
+        if let Err(err) = host
+            .send_message(SendMessage {
+                room_id: msg.room_id,
+                reply_to: Some(msg.msg_id.clone()),
+                text: Some(text),
+                images: Vec::new(),
+            })
+            .await
+        {
             tracing::warn!(%err, "codex：发送消息失败");
         }
     }
@@ -185,98 +184,6 @@ impl CodexPlugin {
             }
             this.reply(&host, &msg, text).await;
         });
-    }
-
-    async fn handle_image(self: Arc<Self>, host: HostClient, msg: NewMessage, cmd: ImageCommand) {
-        if self.is_stopped() {
-            return;
-        }
-        let _task = self.tasks.enter();
-        let this = self.clone();
-        tokio::spawn(async move {
-            let _task = _task;
-            let (account, admins) = {
-                let guard = this.runtime_ids.read().await;
-                guard.clone()
-            };
-            let service = ImageService::new(this.settings.clone(), account, admins);
-            let outcome: Result<Option<String>, codex_ext::image_service::ImageError> = match cmd {
-                ImageCommand::HelpShort => Ok(Some(commands::IMAGE_HELP.into())),
-                ImageCommand::HelpDetailed => Ok(Some(commands::IMAGE_DETAILED_HELP.into())),
-                ImageCommand::Create {
-                    direct,
-                    prompt,
-                    options,
-                } => service
-                    .create(&host, &msg, &prompt, direct, &options)
-                    .await
-                    .map(Some),
-                ImageCommand::Attach { prefix } => service
-                    .attach(&host, &msg, prefix.as_deref())
-                    .await
-                    .map(Some),
-                ImageCommand::Set { prefix, options } => service
-                    .set_params(&msg, prefix.as_deref(), &options)
-                    .await
-                    .map(Some),
-                ImageCommand::Cancel { prefix } => {
-                    service.cancel(&msg, prefix.as_deref()).await.map(Some)
-                }
-                ImageCommand::Status { prefix } => {
-                    service.status(&msg, prefix.as_deref()).await.map(Some)
-                }
-                ImageCommand::Confirm { prefix } => {
-                    this.run_generation(&host, &msg, &service, prefix.as_deref(), false)
-                        .await
-                }
-                ImageCommand::Retry { prefix } => {
-                    this.run_generation(&host, &msg, &service, Some(&prefix), true)
-                        .await
-                }
-            };
-
-            let reply = match outcome {
-                Ok(text) => text,
-                Err(err) => Some(err.0),
-            };
-            if let Some(text) = reply.filter(|t| !t.is_empty()) {
-                // 在途已扣费或正常完成的响应，在 overlap 退场阶段也应尽力送达，这里不因 stopped 丢弃非排队取消消息
-                if let Err(err) = send_reply_text(&host, &msg, text).await {
-                    tracing::warn!(%err, "codex：发送生图回复失败");
-                }
-            }
-        });
-    }
-
-    async fn run_generation(
-        &self,
-        host: &HostClient,
-        msg: &NewMessage,
-        service: &ImageService,
-        prefix: Option<&str>,
-        retry: bool,
-    ) -> Result<Option<String>, codex_ext::image_service::ImageError> {
-        let (running, waiting) = self.image_slots.snapshot().await;
-        if running >= self.settings.image_concurrency {
-            let _ = send_reply_text(
-                host,
-                msg,
-                format!("已有 {running} 个生图任务在跑，本次排队等待（前面 {waiting} 个）。"),
-            )
-            .await;
-        }
-        let _slot = match self.image_slots.acquire().await {
-            SlotAcquire::Acquired(guard) => guard,
-            SlotAcquire::Closed => return Ok(None),
-            SlotAcquire::QueueFull => {
-                return Ok(Some(format!(
-                    "当前排队已满（最多 {} 个），请稍后再试；草稿在有效期内仍可确认。",
-                    self.settings.image_queue_limit
-                )));
-            }
-        };
-        service.confirm(host, msg, prefix, retry).await?;
-        Ok(None)
     }
 
     async fn poll_once(self: &Arc<Self>, host: &HostClient) {
@@ -405,11 +312,7 @@ struct Handler {
 impl PluginHandler for Handler {
     async fn on_ready(&self, host: HostClient, ack: HelloAck) {
         self.log_layer.attach(host.clone());
-        for warning in &self.plugin.startup_warnings {
-            tracing::warn!("{warning}");
-        }
         *self.plugin.connection.write().await = ack.connection;
-        *self.plugin.runtime_ids.write().await = (ack.self_id, ack.admin_list);
         self.plugin.start_polling(host);
     }
 
@@ -434,9 +337,8 @@ impl PluginHandler for Handler {
         };
         match parsed {
             ParsedCommand::Help => self.plugin.reply(&host, &msg, commands::help_text()).await,
-            ParsedCommand::ReplyError(err) => self.plugin.reply(&host, &msg, err).await,
             ParsedCommand::Check => self.plugin.clone().handle_check(host, msg).await,
-            ParsedCommand::Image(cmd) => self.plugin.clone().handle_image(host, msg, cmd).await,
+            ParsedCommand::ImageMoved => self.plugin.reply(&host, &msg, "绘图已迁移到独立插件。请用 /image gpt <描述> 新建任务，或用 /image confirm、/image status 等操作原任务。".into()).await,
         }
     }
 
@@ -448,7 +350,6 @@ impl PluginHandler for Handler {
         );
         self.plugin.stopped.store(true, Ordering::Release);
         self.plugin.shutdown_notify.notify_waiters();
-        self.plugin.image_slots.close().await;
         self.plugin.tasks.wait_idle().await;
     }
 }
@@ -458,11 +359,10 @@ async fn main() -> anyhow::Result<()> {
     let log_layer = ext_common::init_host_logging();
 
     let cli = Cli::parse();
-    let (settings, warnings) =
-        Settings::load_from_path(&cli.config).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let settings = Settings::load_from_path(&cli.config).map_err(|err| anyhow::anyhow!("{err}"))?;
     let manifest = PluginManifest {
         id: "codex".into(),
-        name: "Codex 订阅与生图".into(),
+        name: "Codex 订阅额度".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         subscribe: Subscribe {
             commands: vec![commands::COMMAND.into()],
@@ -470,7 +370,7 @@ async fn main() -> anyhow::Result<()> {
             ..Subscribe::default()
         },
     };
-    let plugin = CodexPlugin::new(Arc::new(settings), warnings);
+    let plugin = CodexPlugin::new(Arc::new(settings));
     ica_ext_sdk::run(manifest, Handler { plugin, log_layer }).await?;
     Ok(())
 }

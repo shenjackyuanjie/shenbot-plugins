@@ -1,16 +1,17 @@
-# Codex 生图与持久存档
+# 独立绘图插件 image-ext 与持久存档
 
-## 当前实施边界
+## 安装与迁移
 
-群命令已接入：`/codex image` 完成审核、润色、预览确认、生成与原群回图，`direct` 跳过润色。
-生图与文本审核有两条后端：Codex 订阅（默认）与 OpenAI 官方 API（独立计费），由管理员按部署选择。
-订阅模式不启动 DSH、不改 profile、不创建 DSH 会话，也不调用公共计费接口；API 模式全部请求走
-api.openai.com，外审/润色与生图各用一把专用 Key，不使用订阅额度。
-额度查询与生图共用同一份白名单和插件配置；配置热重载只影响新任务。
+在 `native-plugins` 下执行 `cargo build --release -p codex-ext -p image-ext`。先更新原 `codex-ext`，再安装 [绘图插件清单](examples/image.plugins.toml) 为 `plugins/image.plugins.toml`，核对路径并重载。两者可以独立运行。
+绘图读取 [config/image.toml 示例](examples/image.toml) 的 `[main]`。也可先让绘图清单指向旧 `config/codex.toml`；分开维护时复制原群白名单、PG 连接、审核和图片配置，不需要复制账单 Key。
+保留原 `codex` schema 和任务编号。旧 `/codex image` 及其快捷命令只提示迁移，不会扣费。改用 `/image gpt <描述>`，操作既有任务直接用 `/image confirm <编号>` 等。
+
+`/image gpt` 由管理员用 `image_backend` 选择 Codex 订阅或 OpenAI 图片 API。`text_backend` 单独选择 DeepSeek 或 OpenAI；`direct` 只跳过润色和后审，不跳过前审及确认。
+`/codex check` 和自动提醒由 `codex-ext` 提供，绘图进程不查询额度。配置重载只影响新任务的后端选择。
 
 ## 连接与数据边界
 
-本地 Codex 配置的 main 段增加 pg_connection；连接串由用户授权后从已有 DSH PG 配置一次性复制。
+在本地绘图配置的 `[main]` 设置 `pg_connection`。
 运行时只读取 Bot 自己的配置，不再读取 DSH profile。配置必须保持 Git 忽略；不回显连接串，
 不提交凭据。驱动错误转换为固定提示，不把 DSN、SQL 参数、原始异常发到群里。
 
@@ -53,7 +54,7 @@ api.openai.com，外审/润色与生图各用一把专用 Key，不使用订阅�
   Responses 的 function 工具（`strict`、`parallel_tool_calls=false`、`reasoning.effort` 取冻结值）。
   两种后端都要求恰好一个合法工具调用：多个调用、缺少调用、参数异常、截断或请求失败均不放行，
   不降级成 auto，也不从 `output_text` 或正文推断通过（Responses 的 function_call 参数是 JSON 字符串）。
-- API 模式下本地审核被拒绝的任务仍然只能由宿主管理员手动强制重试，与订阅模式一致；生成本身被上游
+- 本地审核被拒绝的任务不能重试；生成本身被上游
   内容审核拒绝时同样只允许管理员强制重试，任何后端都不会自动换模型或换计费模式重发。
 - 润色是中间的独立调用，不提供审核工具；实际执行的审核工具调用和归一化 decision 都进入 requests。
 - direct 跳过润色与后审，只审核原始描述和当前参考图；通过后展示草稿，仍需手动确认才生图。
@@ -75,32 +76,29 @@ HTTP/Socket.IO 受理仅记为 submitted，不能伪称 QQ 最终送达。
 ## 命令
 
 ~~~text
-/codex image <描述>            文字生图；引用图片（最多 5 张）时按改图处理
-/codex image direct <描述>     跳过润色，直接按原描述生成
-/codex image set <编号>        确认前调整尺寸、质量与背景
-/codex image attach <编号>     引用含图片的消息，追加参考图并重新审核
-/codex image confirm [编号]    确认后生成并回图；只剩一个待确认任务时可省略
-/codex image retry <编号>      按原内容重试 HTTP 失败的生图；编号必填，会再次消耗额度
-/codex image cancel <编号>     取消草稿或任务
-/codex image status [编号]     查看任务状态；不带编号时列出最近 5 条记录
-/codex image help              生图帮助
+/image gpt <描述>            文字生图；引用图片（最多 5 张）时按改图处理
+/image gpt direct <描述>     跳过润色，直接按原描述生成
+/image set <编号>        确认前调整尺寸、质量与背景
+/image attach <编号>     引用含图片的消息，追加参考图并重新审核
+/image confirm [编号]    确认后生成并回图；只剩一个待确认任务时可省略
+/image retry <编号>      按原内容重试 HTTP 失败的生图；编号必填，会再次消耗额度
+/image cancel <编号>     取消草稿或任务
+/image status [编号]     查看任务状态；不带编号时列出最近 5 条记录
+/image help              生图帮助
 ~~~
 
-`/codex image status` 不带编号时先返回当前群唯一的待确认任务；没有待确认任务，
+`/image status` 不带编号时先返回当前群唯一的待确认任务；没有待确认任务，
 就列出最近 5 条任务的任务号、状态与创建时间，不用先记住编号。
-
-`direct`、`set`、`attach`、`confirm`、`retry`、`cancel`、`status` 都可以省略 `image` 前缀，
-`/codex confirm` 与 `/codex image confirm` 等价。
 
 `confirm`、`cancel`、`status`、`set`、`attach` 都可以省略编号，此时使用本人在当前群
 唯一待确认的任务；有多个时会回消息列出现有编号，不做猜测。
 
 宿主配置的管理员（`IcaClient.status.admins`，不是 QQ 群管理员身份）可以用 `confirm` / `cancel` / `retry` 处理本群其他人的任务：
 机器人账号与来源群仍然强制匹配，只是不再限制发起者，回执会标注“管理员代办”。
-同一条 `/codex retry <编号>` 命令对宿主管理员还可强制重试上游审核拒绝的已确认生成任务，回执标注“管理员强制重试”；普通用户没有这个权限。
+同一条 `/image retry <编号>` 命令对宿主管理员还可强制重试上游审核拒绝的已确认生成任务，回执标注“管理员强制重试”；普通用户没有这个权限。
 
-聊天帮助分两层：`/codex image` 默认只显示简短速查，并提示详细帮助入口；
-`/codex image help` 按需显示完整命令、参数、模型差异、尺寸限制、管理员权限及重试边界。
+聊天帮助分两层：`/image` 默认只显示简短速查，并提示详细帮助入口；
+`/image help` 按需显示完整命令、参数、模型差异、尺寸限制、管理员权限及重试边界。
 两者都在本地立即返回，不占查询冷却，不启动审核或生成任务；本文保留更完整的架构与存档说明。
 
 生成参数可写在描述前后；尺寸、质量、背景缺省为 auto，模型沿用配置或任务原值：
@@ -149,17 +147,17 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 示例（`direct` 同样支持这些选项）：
 
 ```text
-/codex image --model flare 一只纸鹤
-/codex image --model sunburst 精细修改参考图中的背景
-/codex image --max 一只纸鹤
-/codex set <编号> --model flare
-/codex set <编号> --max
+/image gpt --model flare 一只纸鹤
+/image gpt --model sunburst 精细修改参考图中的背景
+/image gpt --max 一只纸鹤
+/image set <编号> --model flare
+/image set <编号> --max
 ```
 
-确认前用 `/codex image set <编号> --quality high` 或 `--model`、`--max` 调整，只合并给出的键、不接受描述文本；
+确认前用 `/image set <编号> --quality high` 或 `--model`、`--max` 调整，只合并给出的键、不接受描述文本；
 确认命令本身不带参数，一经确认便不能再改。重放同一来源不会改写已记录参数。
 
-确认前还可以用 `/codex image attach <编号>` 追加参考图：单条消息最多 5 张、总量 16 MB 以内。
+确认前还可以用 `/image attach <编号>` 追加参考图：单条消息最多 5 张、总量 16 MB 以内。
 参考图参与审核，所以追加会作废已冻结的草稿并把任务退回审核状态；direct 重新前审一次，润色模式重新跑前审、润色和后审，再给新预览；
 原任务跑过润色就继续润色，direct 任务保持直出。
 
@@ -167,7 +165,7 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 计时只覆盖本次生成请求及响应处理/存档，不计排队、审核润色和发送图片，手动重试单独计时。
 
 预览会展示模式、提示词、参数与 8 位任务编号，10 分钟内有效。确认只生效一次，
-且只有原群、原发起者、当前机器人账号三者同时匹配才可操作。引用多张图片或非图片会被拒绝，
+且只有原群、原发起者、当前机器人账号三者同时匹配才可操作。引用超限或非图片会被拒绝，
 不会静默退化成文生图。
 
 ## 失败后重试
@@ -175,7 +173,7 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 生成收到 HTTP 错误时，回执按中文原因、HTTP 状态、错误码、错误类型、相关参数、请求 ID、上游原文和建议分行展示，不再直接拼接 JSON。原文最多 1500 字；不会展示认证头、请求体或图片数据。普通 HTTP 400、429、5xx 等失败会附手动重试命令：
 
 ~~~text
-/codex retry <8 位任务编号>
+/image retry <8 位任务编号>
 ~~~
 
 这条命令就是对新一次生成的确认，会再次消耗额度，不需要另发 `confirm`。沿用原任务已确认的
@@ -220,7 +218,7 @@ API 余额与账单在 OpenAI 控制台核对，插件不查询 API 余额；`/c
 提示稍后再确认，草稿在有效期内仍可确认。
 
 创建任务、审核、润色、调整参数都不占这两个名额，一个慢任务不会挡住别人下一条命令。
-排队中的手动重试可以用 `/codex cancel <编号>` 取消，取消后即使取得名额也不再生成；停止或取消不会自动恢复。
+排队中的手动重试可以用 `/image cancel <编号>` 取消，取消后即使取得名额也不再生成；停止或取消不会自动恢复。
 插件卸载时排队的确认按取消处理，不再发起请求。
 
 ## 模型调用
@@ -230,7 +228,7 @@ API 余额与账单在 OpenAI 控制台核对，插件不查询 API 余额；`/c
 | 前置审核 | deepseek-flash，关闭思考，tool_choice=required | gpt-6-luna，reasoning.effort=high，Responses function 工具 |
 | 润色 | deepseek-flash，reasoning_effort=high | gpt-6-luna，reasoning.effort=high，max_output_tokens=10000 |
 | 后置审核 | deepseek-flash，关闭思考，tool_choice=required | gpt-6-luna，reasoning.effort=high，Responses function 工具 |
-| 生图 | gpt-image-2.5-flare，订阅图片接口 | gpt-image-2.5-flare，/images/generations 或 /images/edits |
+| 生图 | gpt-image-2.6-flare，订阅图片接口 | gpt-image-2.6-flare，/images/generations 或 /images/edits |
 
 生图参数（尺寸/质量/背景）取任务冻结值，两种后端共用同一套命令与确认流程。
 API 模式的 Responses 回包里只有 `function_call` 与 reasoning 项，不依赖 `output_text`；
@@ -241,7 +239,7 @@ direct 记录一次前审，润色模式分别记录前后审；任何一步失�
 
 ## 配置
 
-本地 `config/codex.toml` 的 `[main]` 增加：
+本地 `config/image.toml` 的 `[main]` 增加：
 
 ~~~toml
 # 从现有 DSH PostgreSQL 配置一次性复制；运行时不再读取 DSH profile。
@@ -254,10 +252,10 @@ deepseek_model = "deepseek-flash"
 # 生图与文本后端：codex/deepseek 用订阅与 DeepSeek，openai 用官方 API（独立计费）。
 image_backend = "openai"
 text_backend = "openai"
-codex_image_model = "gpt-image-2.5-flare"
+codex_image_model = "gpt-image-2.6-flare"
 openai_base_url = "https://api.openai.com/v1"
 openai_text_model = "gpt-6-luna"
-openai_image_model = "gpt-image-2.5-flare"
+openai_image_model = "gpt-image-2.6-flare"
 openai_reasoning_effort = "high"
 # 两把用途独立的 Key 直接写在本地配置里（config* 已被 gitignore），插件加载时读取。
 openai_text_api_key = "sk-...（外审与润色专用，不提交）"
@@ -266,7 +264,7 @@ openai_image_api_key = "sk-...（生图专用，不提交）"
 openai_proxy = "http://127.0.0.1:7897"
 ~~~
 
-Key 只进入请求头，不进入日志、异常文本、PG 存档、回执或测试快照。所选后端缺 Key 时插件加载即失败，
+Key 只进入请求头，不进入日志、异常文本、PG 存档、回执或测试快照。所选 OpenAI 后端缺 Key 时插件加载会警告，使用时会停止，
 错误信息直接指出配置字段名（`openai_text_api_key` / `openai_image_api_key`），不会退化成运行时模糊报错。
 缺少连接时，生图命令会明确提示不可用，其他额度查询功能不受影响。
 
@@ -274,7 +272,7 @@ Key 只进入请求头，不进入日志、异常文本、PG 存档、回执或�
 原生实现的离线回归在 `ica-plugin/native-plugins` 下运行，不读取真实数据库连接、不调用真实外部服务：
 
 ~~~powershell
-cargo test -p codex-ext
+cargo test -p image-ext
 ~~~
 
 现有 Rust 测试覆盖归档脱敏、冻结执行配置与请求守卫、审核裁决、命令解析、后端参数校验等关键规则。

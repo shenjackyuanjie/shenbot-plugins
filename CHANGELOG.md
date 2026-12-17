@@ -1,5 +1,10 @@
 # 插件市场更新日志
 
+## 2026-12-17 绘图从 `codex-ext` 拆为独立插件 `image-ext`
+
+- `codex-ext` 0.2.0 保留订阅查询和提醒；旧绘图命令只返回迁移提示。请另装 [image-ext 0.1.0](docs/codex-image.md)，以 `/image gpt <描述>` 新建，`/image confirm` 等操作既有任务。
+- GPT 仍按 `image_backend` 使用 Codex 订阅或 OpenAI 图片 Key，审核、润色、原群确认和 PG 存档不变。支持沿用旧配置或独立维护 [image.toml](docs/examples/image.toml)。
+
 ## 2026-12-15 `noticer-ext` 升级到 Noticer 0.5.0 单账号协议，支持 `/v1/ask` 提问与 SSE
 
 - `noticer-ext`（**0.4.2 → 0.5.0**）：

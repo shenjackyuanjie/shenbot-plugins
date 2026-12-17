@@ -1,0 +1,19 @@
+# 复制到 config/image.toml，只在本机填入连接、群号和密钥。
+[main]
+allowed_groups = []
+pg_connection = ""
+
+# 提示词审核、润色：deepseek 或 openai，填写对应的 Key。
+text_backend = "deepseek"
+deepseek_api_key = ""
+openai_text_api_key = ""
+
+# /image gpt：codex 复用 DSH 登录；openai 使用独立图片 Key。
+image_backend = "codex"
+dsh_home = ""
+dsh_account_email = ""
+openai_image_api_key = ""
+openai_proxy = ""
+
+image_concurrency = 3
+image_queue_limit = 5

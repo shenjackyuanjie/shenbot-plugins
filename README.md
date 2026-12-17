@@ -7,7 +7,7 @@
 - `plugins/*.py`：Bot 会发现并加载的 Python 插件（当前保留 `base.py`、`status.py`、`bmcl.py`、`hyp_vote.py`、`namerena.py`、`score.py`）。
 - `plugins/*.py_disable`：明确停用的插件源码；不会被 Bot 扫描。
 - `plugins/<name>/`：插件共用的辅助包或资源，不作为独立插件加载。
-- `native-plugins/`：基于 `ica-ext-sdk` 的 Rust 原生外部进程插件 Cargo workspace（含公共日志层 `ext-common` 与 4 个原生二进制：`codex-ext`、`noticer-ext`、`admin-ext`、`query-ext`）。
+- `native-plugins/`：基于 `ica-ext-sdk` 的 Rust 原生外部进程插件 Cargo workspace（含公共日志层 `ext-common` 与 5 个原生二进制：`image-ext`、`codex-ext`、`noticer-ext`、`admin-ext`、`query-ext`）。
 
 ## shenbot 0.9.6 / Socket.IO + oicq API 2.0.6
 
@@ -39,6 +39,7 @@
 | 二进制 | 插件 ID | 替代的旧 Python 插件 | 清单模板 | 热切模式 |
 | --- | --- | --- | --- | --- |
 | `codex-ext` | `codex` | —（旧 Python 实现已移除） | [codex.plugins.toml](docs/examples/codex.plugins.toml) | `overlap` |
+| `image-ext` | `image` | 从 `codex-ext` 拆出 | [image.plugins.toml](docs/examples/image.plugins.toml) | `overlap` |
 | `noticer-ext` | `noticer` | [noticer.py_disable](plugins/noticer.py_disable) | [noticer.plugins.toml](docs/examples/noticer.plugins.toml) | `serial` |
 | `admin-ext` | `admin` | [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable)、[sign.py_disable](plugins/sign.py_disable) | [admin.plugins.toml](docs/examples/admin.plugins.toml) | `serial` |
 | `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)（原 `hm_market.py` 已移除） | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
@@ -51,7 +52,8 @@ cargo build --release --manifest-path native-plugins/Cargo.toml
 
 ## 插件文档
 
-- Codex 订阅与生图（旧 Python 实现已移除，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，默认只读复用 DSH 当前账号，也可用 `dsh_account_email` 固定查询指定账号，
+- [绘图插件 image-ext](docs/codex-image.md)：`/image gpt` 生图与引用改图，审核预览后通过 `/image confirm` 生成。
+- Codex 订阅查询（旧 Python 实现已移除，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，默认只读复用 DSH 当前账号，也可用 `dsh_account_email` 固定查询指定账号，
   显示套餐（含 Pro Lite 等新档位）、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
   额度上涨报告 reset，上次余额不为 0% 时附上“浪费了xx%额度😭”。
   配置和 DSH 离线/重启行为见 [使用说明](docs/codex.md)；原生外部插件清单模板见 [docs/examples/codex.plugins.toml](docs/examples/codex.plugins.toml)。
