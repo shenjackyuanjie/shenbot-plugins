@@ -247,7 +247,7 @@ pub fn check_backend_params(
 // 2026-12-17 按成功 generate 请求的 P10–P90 估计；不足 5 次的组合按观测范围放宽。
 fn generation_eta(backend: &str, model: &str) -> &'static str {
     match (backend, model) {
-        ("gemini", "gemini-nano-banana-3") => "10–20 秒",
+        ("gemini", "gemini-nano-banana-3") => "10–25 秒",
         ("codex", "gpt-image-2.6-flare") => "20–50 秒",
         ("openai", "gpt-image-2.6-flare") => "10–25 秒",
         ("codex", "gpt-image-2.6-sunburst") => "25–65 秒",

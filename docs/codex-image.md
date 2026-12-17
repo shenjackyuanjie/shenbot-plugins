@@ -183,9 +183,9 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 原任务跑过润色就继续润色，direct 任务保持直出。
 
 确认或手动重试拿到生成名额后，按任务冻结的后端与图片模型显示预计耗时；未知组合提示 1–2 分钟。
-估计值来自 2026-12-17 对 `codex.requests` 中 248 次成功生成的统计，只计 `generate` 阶段的 `finished_at - started_at`。
+估计值来自 2026-12-17 对 `codex.requests` 中 262 次成功生成的统计，只计 `generate` 阶段的 `finished_at - started_at`。
 常规组合取 P10–P90，向外取整至 5 秒；不足 5 次的组合用观察到的最短、最长时间向外取整至 10 秒。
-例如 Nano Banana 3 暂估 10–20 秒，GPT Image 2.6 Sunburst 的 Codex 订阅估计 25–65 秒，OpenAI API 估计 70–120 秒。
+例如 Nano Banana 3 暂估 10–25 秒，GPT Image 2.6 Sunburst 的 Codex 订阅估计 25–65 秒，OpenAI API 估计 70–120 秒。
 这些范围是静态提示，不会在生成时额外查库，也不改变超时或重试规则。
 
 成功回图的同一条消息显示“已生成图片，用时 12.3s”（秒数保留一位小数）；
