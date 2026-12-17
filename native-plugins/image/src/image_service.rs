@@ -62,24 +62,40 @@ struct SlotsInner {
     running: usize,
     waiting: usize,
     closed: bool,
+    epoch: u64,
 }
 
 /// 限制同时执行的收费生成；满员排队，队列满则拒绝，插件卸载时唤醒等待者按取消处理。
 pub struct GenerationSlots {
+    off_marker: PathBuf,
     concurrency: usize,
     max_waiting: usize,
     inner: Mutex<SlotsInner>,
     notify: Notify,
 }
 
+pub const DISABLED_MESSAGE: &str = "全局生图已关闭或本次排队已取消，开启后请重新操作。";
+
 pub enum SlotAcquire {
+    Disabled,
     Acquired(SlotGuard),
     QueueFull,
     Closed,
 }
 
 pub struct SlotGuard {
+    epoch: u64,
     slots: Arc<GenerationSlots>,
+}
+
+impl SlotGuard {
+    /// 在领取确认前最后检查一次，避免等待数据库时关闭开关却继续扣费。
+    async fn check_enabled(&self) -> Result<(), ImageError> {
+        if self.slots.inner.lock().await.epoch != self.epoch || !self.slots.enabled() {
+            return Err(ImageError::msg(DISABLED_MESSAGE));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for SlotGuard {
@@ -88,14 +104,17 @@ impl Drop for SlotGuard {
         tokio::spawn(async move {
             let mut guard = slots.inner.lock().await;
             guard.running = guard.running.saturating_sub(1);
-            slots.notify.notify_one();
+            slots.notify.notify_waiters();
         });
     }
 }
 
 impl GenerationSlots {
-    pub fn new(concurrency: usize, max_waiting: usize) -> Arc<Self> {
+    pub fn new(concurrency: usize, max_waiting: usize, config_path: &std::path::Path) -> Arc<Self> {
+        let mut marker = config_path.as_os_str().to_owned();
+        marker.push(".image-off");
         Arc::new(Self {
+            off_marker: marker.into(),
             concurrency,
             max_waiting,
             inner: Mutex::new(SlotsInner::default()),
@@ -103,38 +122,79 @@ impl GenerationSlots {
         })
     }
 
-    pub async fn snapshot(&self) -> (usize, usize) {
-        let guard = self.inner.lock().await;
-        (guard.running, guard.waiting)
+    /// 配置旁的空标记文件表示全局关闭，跨热重载共享；读取异常时禁止新任务。
+    pub fn enabled(&self) -> bool {
+        matches!(std::fs::symlink_metadata(&self.off_marker), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
     }
 
-    pub async fn acquire(self: &Arc<Self>) -> SlotAcquire {
+    pub async fn set_enabled(&self, enabled: bool) -> Result<(), ImageError> {
+        let mut guard = self.inner.lock().await;
+        if guard.closed {
+            return Err(ImageError::msg("插件正在退出，未修改生图开关。"));
+        }
+        let failed = |_| ImageError::msg("切换生图开关失败，请检查配置目录权限与关闭标记。");
+        if enabled {
+            match std::fs::symlink_metadata(&self.off_marker) {
+                Ok(info) if info.is_file() && info.len() == 0 => {
+                    std::fs::remove_file(&self.off_marker).map_err(failed)?;
+                }
+                Ok(_) => {
+                    return Err(ImageError::msg(
+                        "关闭标记不是空文件，请管理员检查后再开启。",
+                    ));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(failed(err)),
+            }
+        } else {
+            match std::fs::File::create_new(&self.off_marker) {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(failed(err)),
+            }
+            // 快速 off → on 也不能使旧队列自动恢复收费。
+            guard.epoch += 1;
+            self.notify.notify_waiters();
+        }
+        Ok(())
+    }
+
+    pub async fn snapshot(&self) -> (usize, usize, u64) {
+        let guard = self.inner.lock().await;
+        (guard.running, guard.waiting, guard.epoch)
+    }
+
+    pub async fn acquire(self: &Arc<Self>, epoch: u64) -> SlotAcquire {
         let mut guard = self.inner.lock().await;
         if guard.closed {
             return SlotAcquire::Closed;
         }
-        if guard.running < self.concurrency {
-            guard.running += 1;
-            return SlotAcquire::Acquired(SlotGuard {
-                slots: self.clone(),
-            });
+        if guard.epoch != epoch || !self.enabled() {
+            return SlotAcquire::Disabled;
         }
-        if guard.waiting >= self.max_waiting {
-            return SlotAcquire::QueueFull;
-        }
-        guard.waiting += 1;
-        while guard.running >= self.concurrency && !guard.closed {
-            drop(guard);
-            self.notify.notified().await;
-            guard = self.inner.lock().await;
-        }
-        guard.waiting = guard.waiting.saturating_sub(1);
-        if guard.closed {
-            return SlotAcquire::Closed;
+        if guard.running >= self.concurrency {
+            if guard.waiting >= self.max_waiting {
+                return SlotAcquire::QueueFull;
+            }
+            guard.waiting += 1;
+            while guard.running >= self.concurrency && !guard.closed && guard.epoch == epoch {
+                let notified = self.notify.notified();
+                drop(guard);
+                notified.await;
+                guard = self.inner.lock().await;
+            }
+            guard.waiting -= 1;
+            if guard.closed {
+                return SlotAcquire::Closed;
+            }
+            if guard.epoch != epoch || !self.enabled() {
+                return SlotAcquire::Disabled;
+            }
         }
         guard.running += 1;
         SlotAcquire::Acquired(SlotGuard {
             slots: self.clone(),
+            epoch,
         })
     }
 
@@ -923,6 +983,7 @@ impl ImageService {
         msg: &NewMessage,
         prefix: Option<&str>,
         retry: bool,
+        slot: &SlotGuard,
     ) -> Result<(), ImageError> {
         if retry && prefix.is_none() {
             return Err(ImageError::msg(
@@ -952,6 +1013,7 @@ impl ImageService {
             None
         };
 
+        slot.check_enabled().await?;
         let claimed = if retry {
             archive
                 .claim_retry(job.id, owner, &msg.msg_id, Some(msg.sender_id))
@@ -1278,6 +1340,37 @@ async fn send_reply_image(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn switching_off_invalidates_queued_confirmations_even_after_reopening() {
+        let config = std::env::temp_dir().join(format!("image-{}.toml", Uuid::new_v4()));
+        let slots = GenerationSlots::new(1, 1, &config);
+        let (_, _, epoch) = slots.snapshot().await;
+        let SlotAcquire::Acquired(active) = slots.acquire(epoch).await else {
+            panic!("initial slot")
+        };
+        let queued = tokio::time::timeout(Duration::from_secs(2), async {
+            let (queued, ()) = tokio::join!(biased; slots.acquire(epoch), async {
+                assert_eq!(slots.snapshot().await.1,1);
+                slots.set_enabled(false).await.unwrap();
+                let restarted = GenerationSlots::new(1,1,&config);
+                assert!(!restarted.enabled());
+                slots.set_enabled(true).await.unwrap();
+            });
+            queued
+        })
+        .await
+        .expect("off must wake the queue without waiting for active generation");
+        assert!(matches!(queued, SlotAcquire::Disabled));
+        assert!(active.check_enabled().await.is_err());
+        let (running, waiting, next) = slots.snapshot().await;
+        assert_eq!((running, waiting), (1, 0));
+        drop(active);
+        assert!(matches!(
+            slots.acquire(next).await,
+            SlotAcquire::Acquired(_)
+        ));
+    }
 
     #[test]
     fn nano_max_stays_at_4k_until_explicit_8k_and_set_can_revert_it() {

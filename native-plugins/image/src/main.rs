@@ -9,7 +9,9 @@ use ica_ext_sdk::{
 use image_ext::{
     commands::{self, ImageCommand},
     config::Settings,
-    image_service::{GenerationSlots, ImageError, ImageService, SlotAcquire, send_reply_text},
+    image_service::{
+        DISABLED_MESSAGE, GenerationSlots, ImageError, ImageService, SlotAcquire, send_reply_text,
+    },
 };
 use std::{
     path::PathBuf,
@@ -46,9 +48,16 @@ struct ImagePlugin {
 }
 
 impl ImagePlugin {
-    fn new(settings: Arc<Settings>, startup_warnings: Vec<String>) -> Arc<Self> {
-        let image_slots =
-            GenerationSlots::new(settings.image_concurrency, settings.image_queue_limit);
+    fn new(
+        settings: Arc<Settings>,
+        startup_warnings: Vec<String>,
+        config: &std::path::Path,
+    ) -> Arc<Self> {
+        let image_slots = GenerationSlots::new(
+            settings.image_concurrency,
+            settings.image_queue_limit,
+            config,
+        );
         Arc::new(Self {
             settings,
             startup_warnings,
@@ -70,7 +79,38 @@ impl ImagePlugin {
             let (account, admins) = this.runtime_ids.read().await.clone();
             let service = ImageService::new(this.settings.clone(), account, admins);
             let outcome: Result<Option<String>, ImageError> = match cmd {
-                ImageCommand::HelpShort => Ok(Some(commands::IMAGE_HELP.into())),
+                ImageCommand::Switch(enabled) => {
+                    if !msg.is_admin {
+                        Ok(Some("仅宿主管理员可切换全局生图开关。".into()))
+                    } else {
+                        this.image_slots.set_enabled(enabled).await.map(|()| {
+                            Some(if enabled {
+                                "全局生图已开启，所有白名单群均可使用。".into()
+                            } else {
+                                "全局生图已关闭，排队已取消，已开始生成的任务仍会回图。".into()
+                            })
+                        })
+                    }
+                }
+                ImageCommand::Create { .. }
+                | ImageCommand::Attach { .. }
+                | ImageCommand::Confirm { .. }
+                | ImageCommand::Retry { .. }
+                    if !this.image_slots.enabled() =>
+                {
+                    Ok(Some(DISABLED_MESSAGE.into()))
+                }
+                ImageCommand::HelpShort => {
+                    let status = if this.image_slots.enabled() {
+                        "已开启"
+                    } else {
+                        "已关闭"
+                    };
+                    Ok(Some(format!(
+                        "全局生图：{status}\n{}",
+                        commands::IMAGE_HELP
+                    )))
+                }
                 ImageCommand::HelpDetailed => Ok(Some(commands::IMAGE_DETAILED_HELP.into())),
                 ImageCommand::Create {
                     family,
@@ -126,7 +166,7 @@ impl ImagePlugin {
         prefix: Option<&str>,
         retry: bool,
     ) -> Result<Option<String>, ImageError> {
-        let (running, waiting) = self.image_slots.snapshot().await;
+        let (running, waiting, epoch) = self.image_slots.snapshot().await;
         if running >= self.settings.image_concurrency {
             let _ = send_reply_text(
                 host,
@@ -135,7 +175,8 @@ impl ImagePlugin {
             )
             .await;
         }
-        let _slot = match self.image_slots.acquire().await {
+        let slot = match self.image_slots.acquire(epoch).await {
+            SlotAcquire::Disabled => return Ok(Some(DISABLED_MESSAGE.into())),
             SlotAcquire::Acquired(guard) => guard,
             SlotAcquire::Closed => return Ok(None),
             SlotAcquire::QueueFull => {
@@ -145,7 +186,7 @@ impl ImagePlugin {
                 )));
             }
         };
-        service.confirm(host, msg, prefix, retry).await?;
+        service.confirm(host, msg, prefix, retry, &slot).await?;
         Ok(None)
     }
 }
@@ -218,7 +259,7 @@ async fn main() -> anyhow::Result<()> {
             ..Subscribe::default()
         },
     };
-    let plugin = ImagePlugin::new(Arc::new(settings), warnings);
+    let plugin = ImagePlugin::new(Arc::new(settings), warnings, &cli.config);
     ica_ext_sdk::run(manifest, Handler { plugin, log_layer }).await?;
     Ok(())
 }

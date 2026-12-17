@@ -12,6 +12,7 @@ pub const IMAGE_HELP: &str = "生图速查\n\
 /image nano [--max] <描述>：Gemini（别名 gemini），--max = 4K + 高思考。\n\
 --res 8K：单独指定 8K，耗时和费用更高；可叠加 --max。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
+/image on|off：宿主管理员全局开关生图。\n\
 /image confirm|cancel|status [编号]：确认、取消、查看。\n\
 /image set [编号] --max：按任务后端调整；GPT 为 Sunburst + 质量 max。\n\
 Flare：最快日常生图；Sunburst：能力最强，侧重精细编辑。\n\
@@ -43,6 +44,7 @@ Flare：日常高质量生图的最快模型；Sunburst：能力最强的生图�
 推荐 1024x1024、1536x1024、1024x1536 或 auto。\n\
 插件支持每边 512–2048 像素（API 模式还需为 16 的倍数），建议优先用推荐尺寸。\n\
 API 官方还要求比例在 1:3～3:1 之间，且总像素在 655360～8294400 之间。\n\
+/image on|off：宿主管理员全局开关，关闭会清空排队，在途生成继续回图。\n\
 /image upgrade [git]：宿主管理员构建并热重载，可选先快进更新。\n\
 【重试、权限与计费】\n\
 /image retry <编号>：任务明确失败后可手动重试，沿用原内容（会再次消耗额度）。\n\
@@ -148,6 +150,7 @@ pub fn split_image_options(tokens: &[&str]) -> Result<(BTreeMap<String, String>,
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImageCommand {
+    Switch(bool),
     HelpShort,
     HelpDetailed,
     Create {
@@ -194,6 +197,8 @@ fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
     }
     let action = parts[0];
     match action {
+        "on" | "off" if parts.len() == 1 => Ok(ImageCommand::Switch(action == "on")),
+        "on" | "off" => Err("用法：/image on 或 /image off".into()),
         "retry" => {
             if parts.len() != 2 || parts[1].len() != 8 {
                 return Err("用法：/image retry <8 位任务编号>（会再次消耗额度）".into());
