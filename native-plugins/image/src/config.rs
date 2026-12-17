@@ -12,6 +12,16 @@ pub enum ImageFamily {
 }
 
 pub const GEMINI_ROOT: &str = "https://generativelanguage.googleapis.com/v1";
+pub const GEMINI_BETA_ROOT: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+pub fn gemini_root(resolution: &str) -> &'static str {
+    if resolution == "8K" {
+        GEMINI_BETA_ROOT
+    } else {
+        GEMINI_ROOT
+    }
+}
+
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-nano-banana-3";
 pub const GEMINI_MODELS: &[&str] = &[
     DEFAULT_GEMINI_MODEL,

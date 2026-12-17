@@ -182,7 +182,11 @@ fn validate_execution_request(
     }
     let gemini_suffix;
     let (prefix, suffix) = if stage == "generate" && provider == "gemini" {
-        if config["image_base_url"] != crate::config::GEMINI_ROOT
+        let res = payload
+            .pointer("/generationConfig/imageConfig/imageSize")
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        if config["image_base_url"] != crate::config::gemini_root(res)
             || !crate::config::GEMINI_MODELS.contains(&model)
         {
             return Err(ArchiveError::msg("Gemini 模型或端点不受支持。"));
@@ -236,7 +240,10 @@ fn validate_execution_request(
     Ok(())
 }
 
-fn image_meta(data: &[u8]) -> Result<(String, &'static str, i32, i32), ArchiveError> {
+fn image_meta(
+    data: &[u8],
+    original: bool,
+) -> Result<(String, &'static str, i32, i32), ArchiveError> {
     if data.is_empty() || data.len() > 50 * 1024 * 1024 {
         return Err(ArchiveError::msg("图片超过存档大小限制。"));
     }
@@ -252,7 +259,9 @@ fn image_meta(data: &[u8]) -> Result<(String, &'static str, i32, i32), ArchiveEr
     let (width, height) = reader
         .into_dimensions()
         .map_err(|_| ArchiveError::msg("无法解码待存档图片。"))?;
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 64_000_000 {
+    // Nano Banana 3 的方形 8K 原图为 67,108,864 像素，参考图仍沿用原限制。
+    let max_pixels = if original { 8192 * 8192 } else { 64_000_000 };
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > max_pixels {
         return Err(ArchiveError::msg("图片格式或像素量超出支持范围。"));
     }
     ImageReader::new(Cursor::new(data))
@@ -587,7 +596,7 @@ impl Archive {
         if let Some(jid) = job_id {
             let job = tx
                 .query_opt(
-                    &self.sql("SELECT state,execution_config,reviewed_prompt,generation_attempt FROM {schema}.jobs WHERE id=$1 FOR UPDATE"),
+                    &self.sql("SELECT state,execution_config,image_params,reviewed_prompt,generation_attempt FROM {schema}.jobs WHERE id=$1 FOR UPDATE"),
                     &[&jid],
                 )
                 .await
@@ -605,6 +614,16 @@ impl Archive {
             }
             let exec_cfg: Value = job.get("execution_config");
             validate_execution_request(&exec_cfg, provider, stage, model, payload)?;
+            if stage == "generate" && provider == "gemini" {
+                // 防止确认后重建请求时意外把普通任务升级至高价档位。
+                let params = serde_json::from_value(job.get::<_, Value>("image_params"))
+                    .map_err(|_| ArchiveError::msg("Gemini 存档参数无效。"))?;
+                let expected = crate::providers::gemini::generation_config(model, &params)
+                    .map_err(ArchiveError::msg)?;
+                if payload["generationConfig"] != expected {
+                    return Err(ArchiveError::msg("Gemini 生成参数与确认内容不一致。"));
+                }
+            }
             if stage == "generate" {
                 let reviewed: Option<String> = job.get("reviewed_prompt");
                 if payload.get("prompt").and_then(Value::as_str) != reviewed.as_deref() {
@@ -814,10 +833,14 @@ impl Archive {
             return Err(ArchiveError::msg("图片模型只允许 flare/sunburst。"));
         }
         let clean_params = sanitized(params);
-        let model_patch = match image_model {
+        let mut execution_patch = match image_model {
             Some(m) => json!({"image_model": m}),
             None => json!({}),
         };
+        // 只在显式调整分辨率时同步切换 API 版本，与参数在同一条 UPDATE 内生效。
+        if let Some(res) = params.get("resolution").and_then(Value::as_str) {
+            execution_patch["image_base_url"] = json!(crate::config::gemini_root(res));
+        }
 
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
@@ -832,7 +855,7 @@ impl Archive {
                 ),
                 &[
                     &clean_params,
-                    &model_patch,
+                    &execution_patch,
                     &job_id,
                     &owner.0,
                     &owner.1,
@@ -1072,7 +1095,7 @@ impl Archive {
         if !matches!(role, "reference" | "original" | "delivery") || position < 0 {
             return Err(ArchiveError::msg("图片用途无效或超过存档大小限制。"));
         }
-        let (digest, media_type, width, height) = image_meta(data)?;
+        let (digest, media_type, width, height) = image_meta(data, role == "original")?;
         let bytes_len = data.len() as i32;
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
@@ -1152,7 +1175,7 @@ impl Archive {
         }
         let mut metas = Vec::with_capacity(images.len());
         for data in images {
-            metas.push(image_meta(data)?);
+            metas.push(image_meta(data, false)?);
         }
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
@@ -1400,7 +1423,7 @@ gemini_api_key = "test-only-google-key"
             &settings.gemini_api_key,
             &cfg.image_model,
             &images,
-            &options["size"],
+            &options,
             "",
         )
         .unwrap();

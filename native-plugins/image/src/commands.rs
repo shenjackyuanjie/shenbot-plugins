@@ -9,10 +9,11 @@ pub const COMMAND: &str = "/image";
 
 pub const IMAGE_HELP: &str = "生图速查\n\
 /image gpt [--max] <描述>：审核润色后等待确认；引用图片可改图。\n\
-/image nano <描述>：Gemini 生图/改图，也可写 /image gemini。\n\
+/image nano [--max] <描述>：Gemini（别名 gemini），--max = 4K + 高思考。\n\
+--res 8K：单独指定 8K，耗时和费用更高；可叠加 --max。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
 /image confirm|cancel|status [编号]：确认、取消、查看。\n\
-/image set [编号] --model flare|sunburst；--max = Sunburst + 质量 max。\n\
+/image set [编号] --max：按任务后端调整；GPT 为 Sunburst + 质量 max。\n\
 Flare：最快日常生图；Sunburst：能力最强，侧重精细编辑。\n\
 完整命令、参数与规则：/image help";
 
@@ -28,6 +29,9 @@ pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 /image set [编号] <参数>：在确认前修改指定参数。\n\
 /image attach [编号]：引用图片追加参考图并重新审核。\n\
 【Gemini 参数】\n\
+--max：4K + 高思考；--res 8K（或 --res8k）仅 Nano Banana 3，可与 --max 叠加。\n\
+--res auto/1K/2K/4K/8K；--thinking auto/minimal/medium/high。不同模型支持的档位不同。\n\
+4K、8K 费用更高，可能耗时数分钟。\n\
 --size auto 或 宽x高（仅指定比例，例如 1536x1024 为 3:2），不支持 GPT 模型、质量或背景选项。\n\
 【GPT 参数与模型】\n\
 --model flare|sunburst；未指定时新任务沿用默认配置，旧任务保留原模型。\n\
@@ -95,12 +99,33 @@ pub fn split_image_options(tokens: &[&str]) -> Result<(BTreeMap<String, String>,
     let mut options = BTreeMap::new();
     let mut rest = Vec::new();
     let mut idx = 0;
-    let mut use_max = false;
     while idx < tokens.len() {
         let token = tokens[idx];
         if token == "--max" {
-            use_max = true;
+            options.insert("max".into(), "true".into());
             idx += 1;
+            continue;
+        }
+        if token.eq_ignore_ascii_case("--res8k") {
+            options.insert("resolution".into(), "8K".into());
+            idx += 1;
+            continue;
+        }
+        if matches!(token, "--res" | "--resolution" | "--thinking") {
+            let Some(value) = tokens.get(idx + 1) else {
+                return Err(format!("{token} 需要一个取值。"));
+            };
+            if token == "--thinking" {
+                options.insert("thinking".into(), value.to_ascii_lowercase());
+            } else {
+                let res = if value.eq_ignore_ascii_case("auto") {
+                    "auto".into()
+                } else {
+                    value.to_ascii_uppercase()
+                };
+                options.insert("resolution".into(), res);
+            }
+            idx += 2;
             continue;
         }
         if matches!(token, "--size" | "--quality" | "--background" | "--model") {
@@ -116,10 +141,6 @@ pub fn split_image_options(tokens: &[&str]) -> Result<(BTreeMap<String, String>,
         }
         rest.push(token);
         idx += 1;
-    }
-    if use_max {
-        options.insert("model".into(), "sunburst".into());
-        options.insert("quality".into(), "max".into());
     }
     Ok((options, rest.join(" ").trim().to_owned()))
 }
@@ -215,7 +236,7 @@ fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
                 Ok((options, rest)) => {
                     if !rest.is_empty() || options.is_empty() {
                         Err(
-                            "请至少指定一个要调整的参数：--size / --quality / --background / --model / --max".into(),
+                            "请至少指定一个要调整的参数：--size / --quality / --background / --model / --max / --res / --thinking".into(),
                         )
                     } else {
                         Ok(ImageCommand::Set { prefix, options })
@@ -264,7 +285,10 @@ mod tests {
         };
         assert!(direct);
         assert_eq!(prompt, "一只纸鹤");
-        assert_eq!(options.get("model").map(String::as_str), Some("sunburst"));
+        let exec = serde_json::json!({"image_backend":"codex"});
+        let (selected, options) =
+            crate::image_service::select_image_model(&exec, &options).unwrap();
+        assert_eq!(selected["image_model"], "gpt-image-2.6-sunburst");
         assert_eq!(options.get("quality").map(String::as_str), Some("max"));
     }
 }

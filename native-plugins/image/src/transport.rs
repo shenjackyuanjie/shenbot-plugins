@@ -62,9 +62,17 @@ pub struct MultipartFile {
 }
 
 fn is_gemini_endpoint(url: &str) -> bool {
-    url.strip_prefix(crate::config::GEMINI_ROOT)
-        .and_then(|p| p.strip_prefix("/models/"))
-        .and_then(|p| p.strip_suffix(":generateContent"))
+    let Some(path) = url.strip_suffix(":generateContent") else {
+        return false;
+    };
+    if let Some(model) = path
+        .strip_prefix(crate::config::GEMINI_BETA_ROOT)
+        .and_then(|s| s.strip_prefix("/models/"))
+    {
+        return model == "gemini-nano-banana-3";
+    }
+    path.strip_prefix(crate::config::GEMINI_ROOT)
+        .and_then(|s| s.strip_prefix("/models/"))
         .is_some_and(|model| crate::config::GEMINI_MODELS.contains(&model))
 }
 

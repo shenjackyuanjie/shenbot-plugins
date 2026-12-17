@@ -1,5 +1,10 @@
 # 插件市场更新日志
 
+## 2026-12-17 `image-ext` 0.2.0 支持 Gemini 高画质和独立 8K
+
+- `/image nano` 与 `/image gemini` 支持 `--max`（4K + HIGH）、`--thinking` 和 `--res`。8K 仅由显式 `--res 8K` 或 `--res8k` 开启；`/image set` 可调整，确认后按已保存的档位生成和重试。GPT 的 `--max` 仍为 Sunburst + max。
+- 预览标注高分辨率费用与耗时；适配 8192×8192 原图存档，超过 32 MiB 时仅压缩发送副本。详见[绘图说明](docs/codex-image.md)。
+
 ## 2026-12-17 `image-ext` 0.1.2 更新 Nano Banana 3 等待提示
 
 - 纳入新增样本后，Nano Banana 3 的预计生成时间从 10–20 秒调整为 10–25 秒，其他通道不变。

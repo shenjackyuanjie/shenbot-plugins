@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     archive::{Archive, ArchiveError, MAX_REFERENCES, Scope},
-    config::{ExecutionConfig, GEMINI_ROOT, ImageFamily, Settings},
+    config::{ExecutionConfig, ImageFamily, Settings, gemini_root},
     error_messages::{format_provider_error, format_transport_error},
     providers::{
         Call, ProviderError, codex_call, deepseek_call, gemini, image_mime, openai_image_call,
@@ -151,12 +151,33 @@ pub fn select_image_model(
 ) -> Result<(Value, BTreeMap<String, String>), ImageError> {
     let mut next_params = params.clone();
     let mut next_exec = execution.clone();
-    if let Some(model) = next_params.remove("model") {
-        if execution["image_backend"] == "gemini" {
-            return Err(ImageError::msg(
-                "Gemini 不能使用 --model 或 --max，请移除 GPT 专用参数。",
-            ));
+    // set 命令只有读到任务快照后才知道 --max 应该对应哪种后端。
+    let max = next_params.remove("max").is_some();
+    if execution["image_backend"] == "gemini" {
+        if next_params.contains_key("model") {
+            return Err(ImageError::msg("Gemini 不支持 GPT 专用的 --model。"));
         }
+        if max {
+            next_params.insert("thinking".into(), "high".into());
+            next_params
+                .entry("resolution".into())
+                .or_insert_with(|| "4K".into());
+        }
+        if let Some(res) = next_params.get("resolution") {
+            next_exec["image_base_url"] = Value::from(gemini_root(res));
+        }
+        return Ok((next_exec, next_params));
+    }
+    if next_params.contains_key("resolution") || next_params.contains_key("thinking") {
+        return Err(ImageError::msg(
+            "--res 和 --thinking 仅用于 Gemini，GPT 请用 --size 和 --quality。",
+        ));
+    }
+    if max {
+        next_params.insert("model".into(), "sunburst".into());
+        next_params.insert("quality".into(), "max".into());
+    }
+    if let Some(model) = next_params.remove("model") {
         if !matches!(model.as_str(), "flare" | "sunburst") {
             return Err(ImageError::msg("模型可选：flare/sunburst。"));
         }
@@ -179,7 +200,12 @@ pub fn check_backend_params(
         .and_then(Value::as_str)
         .unwrap_or("gpt-image-2.5-flare");
     if execution["image_backend"] == "gemini" {
-        if gemini::endpoint(model).is_none() || execution["image_base_url"] != GEMINI_ROOT {
+        gemini::generation_config(model, params).map_err(ImageError::msg)?;
+        let res = params
+            .get("resolution")
+            .map(String::as_str)
+            .unwrap_or("auto");
+        if execution["image_base_url"] != gemini_root(res) {
             return Err(ImageError::msg("Gemini 图片模型或端点不受支持。"));
         }
         if ["quality", "background"]
@@ -187,15 +213,7 @@ pub fn check_backend_params(
             .any(|k| params.get(*k).is_some_and(|v| v != "auto"))
         {
             return Err(ImageError::msg(
-                "Gemini 不支持 GPT 质量和背景参数，请使用 auto。",
-            ));
-        }
-        if let Some(size) = params.get("size")
-            && size != "auto"
-            && gemini::aspect_ratio(size).is_none()
-        {
-            return Err(ImageError::msg(
-                "Gemini 仅按比例生成，请用 auto 或常用比例，例如 1536x1024（3:2）。",
+                "Gemini 不支持 GPT 质量和背景参数，请使用 --max、--res 或 --thinking。",
             ));
         }
         return Ok(());
@@ -277,7 +295,14 @@ fn params_label(execution: &Value, params: &BTreeMap<String, String>) -> String 
     let get = |k: &str| params.get(k).map(String::as_str).unwrap_or("auto");
     if execution["image_backend"] == "gemini" {
         let ratio = gemini::aspect_ratio(get("size")).unwrap_or("auto");
-        format!("画幅比例 {ratio}（像素尺寸由 Gemini 决定）")
+        let res = get("resolution");
+        let thinking = get("thinking");
+        let note = match res {
+            "8K" => "（8K 费用显著增加，可能耗时数分钟）",
+            "4K" => "（费用较高，可能耗时数分钟）",
+            _ => "",
+        };
+        format!("画幅比例 {ratio} / 分辨率 {res} / 思考 {thinking}{note}")
     } else {
         format!(
             "尺寸 {} / 质量 {} / 背景 {}",
@@ -860,13 +885,14 @@ impl ImageService {
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
         let short = &job.id.to_string()[..8];
-        let selected_model = params.contains_key("model");
         let (execution, clean_params) = select_image_model(&job.execution_config, params)?;
         let mut check_map = params_map_from_value(&job.image_params);
         check_map.extend(clean_params.clone());
         check_backend_params(&execution, &check_map)?;
 
-        let model_override = if selected_model {
+        let model_override = if execution["image_backend"] != "gemini"
+            && (params.contains_key("model") || params.contains_key("max"))
+        {
             execution.get("image_model").and_then(Value::as_str)
         } else {
             None
@@ -965,9 +991,16 @@ impl ImageService {
             .get("image_model")
             .and_then(Value::as_str)
             .unwrap_or("gpt-image-2.5-flare");
-        let eta = generation_eta(backend, model);
+        let eta = match (backend, params.get("resolution").map(String::as_str)) {
+            ("gemini", Some("4K" | "8K")) => "高分辨率生成可能需要数分钟".to_owned(),
+            ("gemini", Some("2K")) => "预计需要 1–2 分钟".to_owned(),
+            ("gemini", _) if params.get("thinking").is_some_and(|v| v == "high") => {
+                "预计需要 1–2 分钟".to_owned()
+            }
+            _ => format!("预计需要 {}", generation_eta(backend, model)),
+        };
         let receipt = format!(
-            "{prefix_tag}任务 {short} {action_word}，正在生成图片，预计需要 {eta}。\n后端：{}",
+            "{prefix_tag}任务 {short} {action_word}，正在生成图片，{eta}。\n后端：{}",
             backend_label(&claimed.execution_config)
         );
         if let Err(err) = send_reply_text(host, msg, receipt).await {
@@ -991,7 +1024,7 @@ impl ImageService {
                 &self.settings.gemini_api_key,
                 model,
                 &images,
-                size,
+                &params,
                 &self.settings.gemini_proxy,
             ),
             "openai" => openai_image_call(
@@ -1099,13 +1132,27 @@ impl ImageService {
             ));
         };
         tracing::info!(job = short, bytes = data.len(), cost = %generation_time, "generated");
-        send_reply_image(
-            host,
-            msg,
-            format!("已生成图片，用时 {generation_time}"),
-            &data,
-        )
-        .await?;
+        // 宿主单次发图限 32 MiB；仅缩小超限的发送副本，存档保留原始分辨率。
+        let mut caption = format!("已生成图片，用时 {generation_time}");
+        let data = if data.len() > 32 * 1024 * 1024 {
+            caption.push_str("（原图超过 32 MiB，已存档，发送缩略图）");
+            tokio::task::spawn_blocking(move || -> image::ImageResult<Vec<u8>> {
+                let preview = image::load_from_memory(&data)?
+                    .thumbnail(4096, 4096)
+                    .to_rgb8();
+                let mut jpeg = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+                    .encode_image(&preview)?;
+                Ok(jpeg)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| ImageError::msg("原图已存档，但超出宿主大小限制且生成缩略图失败。"))?
+        } else {
+            data
+        };
+        send_reply_image(host, msg, caption, &data).await?;
         tracing::info!(job = short, "delivered");
         Ok(())
     }
@@ -1231,6 +1278,66 @@ async fn send_reply_image(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn nano_max_stays_at_4k_until_explicit_8k_and_set_can_revert_it() {
+        use crate::{
+            commands::{ImageCommand, parse_command},
+            config::{ImageFamily, Settings},
+            transport::is_allowed_endpoint,
+        };
+        let (settings, _) = Settings::from_toml_str("[main]").unwrap();
+        let cfg = json!(settings.execution_config(ImageFamily::Gemini));
+        let ImageCommand::Create { options, .. } =
+            parse_command("/image nano --max 纸鹤").unwrap().unwrap()
+        else {
+            panic!()
+        };
+        let (mut exec, mut params) = select_image_model(&cfg, &options).unwrap();
+        let build = |exec: &Value, params: &BTreeMap<String, String>| {
+            check_backend_params(exec, params).unwrap();
+            let call = gemini::call(
+                "纸鹤",
+                "dummy",
+                exec["image_model"].as_str().unwrap(),
+                &[],
+                params,
+                "",
+            )
+            .unwrap();
+            assert!(is_allowed_endpoint(&call.url));
+            assert!(
+                call.url
+                    .starts_with(&format!("{}/", exec["image_base_url"].as_str().unwrap()))
+            );
+            call
+        };
+        let normal = build(&exec, &params);
+        assert_eq!(
+            normal.payload["generationConfig"]["imageConfig"]["imageSize"],
+            "4K"
+        );
+        assert_eq!(
+            normal.payload["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "HIGH"
+        );
+        let mut set = |cmd: &str| {
+            let ImageCommand::Set { options, .. } = parse_command(cmd).unwrap().unwrap() else {
+                panic!()
+            };
+            let (next, patch) = select_image_model(&exec, &options).unwrap();
+            exec = next;
+            params.extend(patch);
+            build(&exec, &params)
+        };
+        let large = set("/image set --res 8k");
+        assert!(large.url.contains("/v1beta/"));
+        assert_eq!(
+            large.payload["generationConfig"]["imageConfig"]["imageSize"],
+            "8K"
+        );
+        assert_eq!(set("/image set --max").url, normal.url);
+    }
 
     #[test]
     fn backend_params_require_mod16_for_openai_and_reject_old_models() {

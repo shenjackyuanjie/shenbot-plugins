@@ -21,11 +21,37 @@ gemini_proxy = ""    # 可选 HTTP(S) 代理，独立于 openai_proxy
 ```
 
 - 在原白名单群发送 `/image nano 一只折纸狐狸`，预览中检查后端、模型和画幅后 `/image confirm`。引用原图发送 `/image gemini direct 只把狐狸改为蓝色` 可以改图。`direct` 继续执行前审。
-- `--size` 默认为 `auto`，指定时按宽高比发送。例如 `--size 1536x1024` 请求 3:2，不保证固定像素。支持 1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9。`--model`、`--max` 和非 auto 的质量、背景选项仅限 GPT。
+- `--size` 默认为 `auto`，指定时按宽高比发送。例如 `--size 1536x1024` 请求 3:2，不保证固定像素。支持 1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9。`--model` 和非 auto 的 `--quality`、`--background` 仅限 GPT。
 - 默认 Nano Banana 3。其他可配置模型见 [GEMINI_MODELS](../native-plugins/image/src/config.rs)，是否可用、计费和额度以对应 Google 项目为准。
-- 图片请求仅发往 `https://generativelanguage.googleapis.com/v1/models/{model}:generateContent`，Key 仅进请求头。引用图按原顺序内联传递，存档只在请求中记摘要；最终图按实际 MIME（JPEG、PNG、WebP）保存和回传，忽略中间思考图。
+- 图片请求仅发往 `https://generativelanguage.googleapis.com/{版本}/models/{model}:generateContent`（默认 `v1`），Key 仅进请求头。引用图按原顺序内联传递，存档只在请求中记摘要；最终图按实际 MIME（JPEG、PNG、WebP）保存和回传，忽略中间思考图。
 - Google 不返回图片或拦截内容时不切换通道。HTTP 200 的拦截或异常响应不能重试；HTTP 4xx/5xx 可按下述规则显式重试。Google 错误正文不入库、不回显。
 - `text_backend` 对所有绘图命令相同，创建前审核和润色也会把提示词与参考图发送到所配文本后端。
+
+### Gemini 的分辨率和思考强度
+
+```text
+/image nano --max 雨后街道的微缩模型                  # 4K + HIGH
+/image gemini --res 8K 雨后街道的微缩模型              # 仅指定 8K
+/image nano --max --res8k 画一座山城                  # 8K + HIGH
+/image nano --res 2K --thinking high 画一座山城        # 2K + HIGH
+/image set --res 1K --thinking auto                   # 确认前修改
+```
+
+- `--max` 请求 **4K + HIGH**，不会隐式开启 8K。若同一条命令显式指定 `--res`，以该分辨率为准，思考仍为 HIGH。`/image set --max` 会把之前的 8K 改回 4K。
+- `--res`（也可写 `--resolution`）与 `--thinking` 相互独立。`--res8k` 等于 `--res 8K`。`auto` 表示不下发对应字段；[Nano Banana 3](https://aistudio.google.com/docs/models/gemini-nano-banana-3) 默认 1K、MEDIUM。`--size` 仅指定宽高比，可与分辨率一起使用。
+- 对照 [Google 生图指南](https://ai.google.dev/gemini-api/docs/generate-content/image-generation)，使用 `imageConfig.imageSize` 与 `thinkingConfig.thinkingLevel`，不是 GPT 的 `quality`。未支持的档位在送审前拒绝，不自动换模型。
+
+| 模型 | 可显式指定的分辨率 | 可显式指定的思考档位 |
+| --- | --- | --- |
+| Nano Banana 3 | 1K、2K、4K、8K | minimal、medium、high |
+| Nano Banana 2.1 | 1K、2K、4K | minimal、medium、high |
+| 3.1 Flash Image | 512、1K、2K、4K | minimal、high |
+| 3.1 Flash Lite Image | 1K | minimal、high |
+| 3 Pro Image | 1K、2K、4K | 仅 auto |
+| 2.5 Flash Image | 仅 auto | 仅 auto |
+
+4K 和 8K 更贵，可能要等数分钟，不沿用普通 1K 耗时估计。只在 Nano Banana 3 显式选择 8K 时使用 `v1beta`。预览显示选定的分辨率与思考强度。确认或重试时按已保存的参数生成，发送前校验一致。
+原图仍受 50 MiB 存档上限约束；超过宿主 32 MiB 发送上限时，保留原图，群内发送最长边 4096 像素的 JPEG 缩略图并提示。
 
 ## 连接与数据边界
 
@@ -61,7 +87,7 @@ gemini_proxy = ""    # 可选 HTTP(S) 代理，独立于 openai_proxy
 归档层在每次外发前核对请求的 provider、模型与端点必须与冻结值一致，重放同一来源也不会改写快照。
 空快照表示历史任务，继续沿用 Codex 与 DeepSeek 路径，图片默认 2.5 Flare；不会批量回填或改写已有记录。
 确认前显式 `set --model` 只更新图片模型；模型与质量等参数同一条 SQL 原子保存，
-后端、端点和审核配置不变，确认后及 retry 均沿用最终确认的模型。
+后端、端点和审核配置不变，确认后及 retry 均沿用最终确认的模型。Gemini 的 `set --res` 将分辨率和对应 API 版本原子保存，不影响审核。
 历史空快照选模型时只记录图片模型覆盖，不套用当前全局后端配置。
 大图可能明显增加数据库及备份体积，后续按真实用量决定是否增加保留策略，不提前搭建对象存储。
 
@@ -97,7 +123,7 @@ HTTP/Socket.IO 受理仅记为 submitted，不能伪称 QQ 最终送达。
 /image nano <描述>           Gemini 生图与改图，也可使用 /image gemini
 /image gpt <描述>            GPT 文字生图；引用图片（最多 5 张）时按改图处理
 /image gpt direct <描述>     跳过润色，直接按原描述生成
-/image set <编号>        确认前调整尺寸、质量与背景
+/image set <编号>        确认前调整参数（含 Gemini 分辨率与思考强度）
 /image attach <编号>     引用含图片的消息，追加参考图并重新审核
 /image confirm [编号]    确认后生成并回图；只剩一个待确认任务时可省略
 /image retry <编号>      按原内容重试 HTTP 失败的生图；编号必填，会再次消耗额度
@@ -185,7 +211,7 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 确认或手动重试拿到生成名额后，按任务冻结的后端与图片模型显示预计耗时；未知组合提示 1–2 分钟。
 估计值来自 2026-12-17 对 `codex.requests` 中 262 次成功生成的统计，只计 `generate` 阶段的 `finished_at - started_at`。
 常规组合取 P10–P90，向外取整至 5 秒；不足 5 次的组合用观察到的最短、最长时间向外取整至 10 秒。
-例如 Nano Banana 3 暂估 10–25 秒，GPT Image 2.6 Sunburst 的 Codex 订阅估计 25–65 秒，OpenAI API 估计 70–120 秒。
+例如 Nano Banana 3 常规档暂估 10–25 秒，GPT Image 2.6 Sunburst 的 Codex 订阅估计 25–65 秒，OpenAI API 估计 70–120 秒。
 这些范围是静态提示，不会在生成时额外查库，也不改变超时或重试规则。
 
 成功回图的同一条消息显示“已生成图片，用时 12.3s”（秒数保留一位小数）；
