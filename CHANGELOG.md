@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-17 `image-ext` 0.1.1 校准生图等待提示
+
+- 确认和手动重试时，按已确认的图片模型和通道显示历史生成耗时范围，不再统一提示 1–2 分钟。没有历史样本的组合仍显示 1–2 分钟。
+
 ## 2026-12-17 绘图从 `codex-ext` 拆为独立插件 `image-ext`
 
 - `/image nano` 和 `/image gemini` 接入 Google AI Studio Key，默认 Nano Banana 3，支持文生图与引用改图。按任务冻结模型、画幅和后端，不回退 GPT；按真实 MIME 发送 JPEG、PNG、WebP。

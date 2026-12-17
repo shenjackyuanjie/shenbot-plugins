@@ -244,6 +244,21 @@ pub fn check_backend_params(
     Ok(())
 }
 
+// 2026-12-17 按成功 generate 请求的 P10–P90 估计；不足 5 次的组合按观测范围放宽。
+fn generation_eta(backend: &str, model: &str) -> &'static str {
+    match (backend, model) {
+        ("gemini", "gemini-nano-banana-3") => "10–20 秒",
+        ("codex", "gpt-image-2.6-flare") => "20–50 秒",
+        ("openai", "gpt-image-2.6-flare") => "10–25 秒",
+        ("codex", "gpt-image-2.6-sunburst") => "25–65 秒",
+        ("openai", "gpt-image-2.6-sunburst") => "70–120 秒",
+        ("codex", "gpt-image-2.5-flare") => "20–55 秒",
+        ("openai", "gpt-image-2.5-flare") => "15–50 秒",
+        ("openai", "gpt-image-2.5-sunburst") => "90–110 秒",
+        _ => "1–2 分钟",
+    }
+}
+
 fn backend_label(config: &Value) -> String {
     let model = config
         .get("image_model")
@@ -942,8 +957,17 @@ impl ImageService {
         } else {
             "已确认"
         };
+        let backend = claimed.execution_config["image_backend"]
+            .as_str()
+            .unwrap_or("codex");
+        let model = claimed
+            .execution_config
+            .get("image_model")
+            .and_then(Value::as_str)
+            .unwrap_or("gpt-image-2.5-flare");
+        let eta = generation_eta(backend, model);
         let receipt = format!(
-            "{prefix_tag}任务 {short} {action_word}，正在生成图片，通常需要 1–2 分钟。\n后端：{}",
+            "{prefix_tag}任务 {short} {action_word}，正在生成图片，预计需要 {eta}。\n后端：{}",
             backend_label(&claimed.execution_config)
         );
         if let Err(err) = send_reply_text(host, msg, receipt).await {
@@ -954,11 +978,6 @@ impl ImageService {
             .reviewed_prompt
             .as_deref()
             .unwrap_or(&claimed.original_prompt);
-        let model = claimed
-            .execution_config
-            .get("image_model")
-            .and_then(Value::as_str)
-            .unwrap_or("gpt-image-2.5-flare");
         let size = params.get("size").map(String::as_str).unwrap_or("auto");
         let quality = params.get("quality").map(String::as_str).unwrap_or("auto");
         let background = params
@@ -966,10 +985,7 @@ impl ImageService {
             .map(String::as_str)
             .unwrap_or("auto");
 
-        let call = match claimed.execution_config["image_backend"]
-            .as_str()
-            .unwrap_or("codex")
-        {
+        let call = match backend {
             "gemini" => gemini::call(
                 reviewed_prompt,
                 &self.settings.gemini_api_key,
