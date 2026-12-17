@@ -1,4 +1,6 @@
-//! OpenAI、DeepSeek 与 Codex 的请求/响应协议，不负责登录、任务确认、存档或 QQ 发送。
+//! Gemini、OpenAI、DeepSeek 与 Codex 的请求/响应协议，不负责登录、任务确认、存档或 QQ 发送。
+
+pub mod gemini;
 
 use std::{fmt, io::Cursor, sync::atomic::AtomicBool};
 
@@ -145,6 +147,23 @@ impl Call {
     }
 
     pub fn parse(&self, result: &HttpResult) -> Result<Parsed, ProviderError> {
+        // Google 错误体可能包含输入、认证诊断或内联图片，不回显也不归档。
+        if self.provider == "gemini" {
+            let parsed = match result.status {
+                200 => result
+                    .body
+                    .as_ref()
+                    .ok_or_else(|| ProviderError::simple("INVALID_JSON"))
+                    .and_then(|b| gemini::parse(b, &self.model)),
+                401 | 403 => Err(ProviderError::simple("GEMINI_AUTH")),
+                429 => Err(ProviderError::simple("GEMINI_QUOTA")),
+                _ => Err(ProviderError::simple("UPSTREAM_HTTP_ERROR")),
+            };
+            return parsed.map_err(|mut error| {
+                error.http_status = Some(result.status);
+                error
+            });
+        }
         match self.parse_inner(result) {
             Ok(parsed) => Ok(parsed),
             Err(mut err) => {
@@ -409,6 +428,15 @@ fn parse_responses_rewrite(body: &Value) -> Result<Parsed, ProviderError> {
     })
 }
 
+pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Png => Some("image/png"),
+        ImageFormat::Jpeg => Some("image/jpeg"),
+        ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
+}
+
 pub fn parse_image(body: &Value, requested_model: &str) -> Result<Parsed, ProviderError> {
     let entries = body
         .get("data")
@@ -453,8 +481,17 @@ pub fn parse_image(body: &Value, requested_model: &str) -> Result<Parsed, Provid
 
 struct ReferencePicture {
     media_type: &'static str,
-    data_url: String,
     data: Vec<u8>,
+}
+
+impl ReferencePicture {
+    fn data_url(&self) -> String {
+        format!(
+            "data:{};base64,{}",
+            self.media_type,
+            STANDARD.encode(&self.data)
+        )
+    }
 }
 
 fn validate_references(
@@ -490,11 +527,9 @@ fn validate_references(
             .map_err(|_| ProviderError::simple("INVALID_REFERENCE"))?;
 
         let digest = hex::encode(Sha256::digest(data));
-        let data_url = format!("data:{media_type};base64,{}", STANDARD.encode(data));
         hashes.push(digest);
         pictures.push(ReferencePicture {
             media_type,
-            data_url,
             data: data.clone(),
         });
     }
@@ -526,7 +561,7 @@ pub fn deepseek_call(
     let text_json = json!({"待执行描述": prompt, "原始要求": orig}).to_string();
     let mut content = vec![json!({"type": "text", "text": text_json})];
     for pic in &pictures {
-        content.push(json!({"type": "image_url", "image_url": {"url": pic.data_url}}));
+        content.push(json!({"type": "image_url", "image_url": {"url": pic.data_url()}}));
     }
 
     let mut payload = if stage == "rewrite" {
@@ -621,7 +656,7 @@ pub fn codex_call(
         payload["images"] = Value::Array(
             pictures
                 .iter()
-                .map(|p| json!({"image_url": p.data_url}))
+                .map(|p| json!({"image_url": p.data_url()}))
                 .collect(),
         );
         archived_body["images"] = Value::Array(
@@ -702,7 +737,7 @@ pub fn openai_text_call(
     let text_json = json!({"待执行描述": prompt, "原始要求": orig}).to_string();
     let mut content = vec![json!({"type": "input_text", "text": text_json})];
     for pic in &pictures {
-        content.push(json!({"type": "input_image", "image_url": pic.data_url}));
+        content.push(json!({"type": "input_image", "image_url": pic.data_url()}));
     }
 
     let payload = if stage == "rewrite" {

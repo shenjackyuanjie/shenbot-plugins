@@ -124,12 +124,13 @@ fn validate_execution_snapshot(config: Option<&Value>) -> Result<Value, ArchiveE
         }
         snapshot.insert(key.into(), Value::String(val.to_owned()));
     }
-    if !matches!(snapshot["image_backend"].as_str(), Some("openai" | "codex"))
-        || !matches!(
-            snapshot["text_backend"].as_str(),
-            Some("openai" | "deepseek")
-        )
-    {
+    if !matches!(
+        snapshot["image_backend"].as_str(),
+        Some("openai" | "codex" | "gemini")
+    ) || !matches!(
+        snapshot["text_backend"].as_str(),
+        Some("openai" | "deepseek")
+    ) {
         return Err(ArchiveError::msg("执行配置的模型后端不受支持。"));
     }
     for key in ["image_base_url", "text_base_url"] {
@@ -179,7 +180,16 @@ fn validate_execution_request(
         }
         return Ok(());
     }
-    let (prefix, suffix) = if stage == "generate" {
+    let gemini_suffix;
+    let (prefix, suffix) = if stage == "generate" && provider == "gemini" {
+        if config["image_base_url"] != crate::config::GEMINI_ROOT
+            || !crate::config::GEMINI_MODELS.contains(&model)
+        {
+            return Err(ArchiveError::msg("Gemini 模型或端点不受支持。"));
+        }
+        gemini_suffix = format!("/models/{model}:generateContent");
+        ("image", gemini_suffix.as_str())
+    } else if stage == "generate" {
         let has_refs = payload
             .get("reference_sha256")
             .and_then(Value::as_array)
@@ -1345,6 +1355,98 @@ mod tests {
         assert_eq!(out["access"], "[已剔除]");
         assert_eq!(out["usage"]["input_tokens"], 42);
         assert_eq!(out["usage"]["output_tokens"], 12);
+    }
+
+    #[test]
+    fn nano_edit_stays_on_google_and_returns_only_the_final_image() {
+        use crate::{
+            commands::{ImageCommand, parse_command},
+            config::Settings,
+            providers::gemini,
+            transport::{HttpResult, is_allowed_endpoint},
+        };
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let parsed = parse_command("/image nano direct --size 1536x1024 改成蓝色");
+        assert_eq!(
+            parsed,
+            parse_command("/image gemini direct --size 1536x1024 改成蓝色")
+        );
+        let Some(Ok(ImageCommand::Create {
+            family,
+            prompt,
+            options,
+            direct: true,
+        })) = parsed
+        else {
+            panic!("expected edit command");
+        };
+        let (settings, _) = Settings::from_toml_str(
+            r#"[main]
+image_backend = "openai"
+gemini_api_key = "test-only-google-key"
+"#,
+        )
+        .unwrap();
+        let cfg = settings.execution_config(family);
+        let snapshot = validate_execution_snapshot(Some(&json!(cfg))).unwrap();
+        let mut reference = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut reference, ImageFormat::Jpeg)
+            .unwrap();
+        let images = [reference.into_inner()];
+        let call = gemini::call(
+            &prompt,
+            &settings.gemini_api_key,
+            &cfg.image_model,
+            &images,
+            &options["size"],
+            "",
+        )
+        .unwrap();
+        assert!(is_allowed_endpoint(&call.url));
+        validate_execution_request(
+            &snapshot,
+            &call.provider,
+            &call.stage,
+            &call.model,
+            &call.archive_payload,
+        )
+        .unwrap();
+        assert!(
+            validate_execution_request(
+                &snapshot,
+                "openai",
+                &call.stage,
+                &call.model,
+                &call.archive_payload
+            )
+            .is_err()
+        );
+        let encoded = STANDARD.encode(&images[0]);
+        assert_eq!(
+            call.payload["contents"][0]["parts"][1]["inlineData"]["data"],
+            encoded
+        );
+        let result = HttpResult {
+            status: 200,
+            raw: vec![],
+            request_id: None,
+            body: Some(json!({
+                "candidates":[{"finishReason":"STOP", "content":{"parts":[
+                    {"thought":true, "inlineData":{"mimeType":"image/jpeg", "data":"not-final"}},
+                    {"inlineData":{"mimeType":"image/jpeg", "data":encoded}}
+                ]}}]
+            })),
+        };
+        let output = call.parse(&result).unwrap();
+        assert_eq!(output.images[0].1, images[0]);
+        let stored = format!(
+            "{snapshot} {} {} {call:?} {settings:?}",
+            call.archive_payload, output.value
+        );
+        assert!(!stored.contains(&settings.gemini_api_key));
+        assert!(!stored.contains(&encoded));
     }
 
     #[test]

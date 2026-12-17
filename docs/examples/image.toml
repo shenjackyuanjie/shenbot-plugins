@@ -15,5 +15,10 @@ dsh_account_email = ""
 openai_image_api_key = ""
 openai_proxy = ""
 
+# /image nano 与 /image gemini：Google AI Studio，独立于 GPT 和文本审核。
+gemini_api_key = ""
+gemini_image_model = "gemini-nano-banana-3"
+gemini_proxy = ""
+
 image_concurrency = 3
 image_queue_limit = 5

@@ -61,16 +61,24 @@ pub struct MultipartFile {
     pub data: Vec<u8>,
 }
 
+fn is_gemini_endpoint(url: &str) -> bool {
+    url.strip_prefix(crate::config::GEMINI_ROOT)
+        .and_then(|p| p.strip_prefix("/models/"))
+        .and_then(|p| p.strip_suffix(":generateContent"))
+        .is_some_and(|model| crate::config::GEMINI_MODELS.contains(&model))
+}
+
 pub fn is_allowed_endpoint(url: &str) -> bool {
-    matches!(
-        url,
-        DEEPSEEK_CHAT_URL
-            | OPENAI_RESPONSES_URL
-            | OPENAI_IMAGE_GENERATIONS_URL
-            | OPENAI_IMAGE_EDITS_URL
-            | CODEX_IMAGE_GENERATIONS_URL
-            | CODEX_IMAGE_EDITS_URL
-    )
+    is_gemini_endpoint(url)
+        || matches!(
+            url,
+            DEEPSEEK_CHAT_URL
+                | OPENAI_RESPONSES_URL
+                | OPENAI_IMAGE_GENERATIONS_URL
+                | OPENAI_IMAGE_EDITS_URL
+                | CODEX_IMAGE_GENERATIONS_URL
+                | CODEX_IMAGE_EDITS_URL
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -90,12 +98,28 @@ pub async fn post_request(
     if !is_allowed_endpoint(url) {
         return Err(TransportError::new("INVALID_API_URL"));
     }
-    let auth = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-        .map(|(_, v)| v.as_str())
-        .unwrap_or("");
-    if !auth.starts_with("Bearer ") || auth[7..].trim().is_empty() {
+    let gemini = is_gemini_endpoint(url);
+    let mut authenticated = false;
+    for (name, value) in headers {
+        let bearer = name.eq_ignore_ascii_case("authorization");
+        let google = name.eq_ignore_ascii_case("x-goog-api-key");
+        if !bearer && !google {
+            continue;
+        }
+        let valid = if gemini {
+            google && !value.trim().is_empty()
+        } else {
+            bearer
+                && value
+                    .strip_prefix("Bearer ")
+                    .is_some_and(|s| !s.trim().is_empty())
+        };
+        if !valid || authenticated {
+            return Err(TransportError::new("INVALID_CREDENTIAL"));
+        }
+        authenticated = true;
+    }
+    if !authenticated {
         return Err(TransportError::new("INVALID_CREDENTIAL"));
     }
 
@@ -106,8 +130,11 @@ pub async fn post_request(
         }
         let name = HeaderName::from_bytes(k.as_bytes())
             .map_err(|_| TransportError::new("INVALID_HTTP_CLIENT"))?;
-        let value =
+        let mut value =
             HeaderValue::from_str(v).map_err(|_| TransportError::new("INVALID_CREDENTIAL"))?;
+        if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("x-goog-api-key") {
+            value.set_sensitive(true);
+        }
         header_map.insert(name, value);
     }
 

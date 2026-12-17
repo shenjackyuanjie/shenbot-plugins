@@ -16,10 +16,11 @@ use uuid::Uuid;
 
 use crate::{
     archive::{Archive, ArchiveError, MAX_REFERENCES, Scope},
-    config::{ExecutionConfig, Settings},
+    config::{ExecutionConfig, GEMINI_ROOT, ImageFamily, Settings},
     error_messages::{format_provider_error, format_transport_error},
     providers::{
-        Call, ProviderError, codex_call, deepseek_call, openai_image_call, openai_text_call,
+        Call, ProviderError, codex_call, deepseek_call, gemini, image_mime, openai_image_call,
+        openai_text_call,
     },
     transport::TransportError,
 };
@@ -151,6 +152,11 @@ pub fn select_image_model(
     let mut next_params = params.clone();
     let mut next_exec = execution.clone();
     if let Some(model) = next_params.remove("model") {
+        if execution["image_backend"] == "gemini" {
+            return Err(ImageError::msg(
+                "Gemini 不能使用 --model 或 --max，请移除 GPT 专用参数。",
+            ));
+        }
         if !matches!(model.as_str(), "flare" | "sunburst") {
             return Err(ImageError::msg("模型可选：flare/sunburst。"));
         }
@@ -172,6 +178,34 @@ pub fn check_backend_params(
         .get("image_model")
         .and_then(Value::as_str)
         .unwrap_or("gpt-image-2.5-flare");
+    if execution["image_backend"] == "gemini" {
+        if gemini::endpoint(model).is_none() || execution["image_base_url"] != GEMINI_ROOT {
+            return Err(ImageError::msg("Gemini 图片模型或端点不受支持。"));
+        }
+        if ["quality", "background"]
+            .iter()
+            .any(|k| params.get(*k).is_some_and(|v| v != "auto"))
+        {
+            return Err(ImageError::msg(
+                "Gemini 不支持 GPT 质量和背景参数，请使用 auto。",
+            ));
+        }
+        if let Some(size) = params.get("size")
+            && size != "auto"
+            && gemini::aspect_ratio(size).is_none()
+        {
+            return Err(ImageError::msg(
+                "Gemini 仅按比例生成，请用 auto 或常用比例，例如 1536x1024（3:2）。",
+            ));
+        }
+        return Ok(());
+    }
+    if !matches!(
+        execution.get("image_backend").and_then(Value::as_str),
+        None | Some("codex" | "openai")
+    ) {
+        return Err(ImageError::msg("未知绘图后端，已停止生成。"));
+    }
     if !matches!(
         model,
         "gpt-image-2.6-flare"
@@ -215,10 +249,27 @@ fn backend_label(config: &Value) -> String {
         .get("image_model")
         .and_then(Value::as_str)
         .unwrap_or("gpt-image-2.5-flare");
-    if config.get("image_backend").and_then(Value::as_str) == Some("openai") {
+    if config["image_backend"] == "gemini" {
+        format!("Gemini API（独立计费） / {model}")
+    } else if config.get("image_backend").and_then(Value::as_str) == Some("openai") {
         format!("OpenAI API（独立计费） / {model}")
     } else {
         format!("Codex 订阅 / 请求模型 {model}")
+    }
+}
+
+fn params_label(execution: &Value, params: &BTreeMap<String, String>) -> String {
+    let get = |k: &str| params.get(k).map(String::as_str).unwrap_or("auto");
+    if execution["image_backend"] == "gemini" {
+        let ratio = gemini::aspect_ratio(get("size")).unwrap_or("auto");
+        format!("画幅比例 {ratio}（像素尺寸由 Gemini 决定）")
+    } else {
+        format!(
+            "尺寸 {} / 质量 {} / 背景 {}",
+            get("size"),
+            get("quality"),
+            get("background")
+        )
     }
 }
 
@@ -375,6 +426,19 @@ impl ImageService {
         Ok((account, room, if delegated { None } else { Some(sender) }))
     }
 
+    fn check_image_key(&self, execution: &Value) -> Result<(), ImageError> {
+        let name = match execution["image_backend"].as_str() {
+            Some("openai") if self.settings.openai_image_api_key.is_empty() => {
+                "openai_image_api_key"
+            }
+            Some("gemini") if self.settings.gemini_api_key.is_empty() => "gemini_api_key",
+            _ => return Ok(()),
+        };
+        Err(ImageError::msg(format!(
+            "尚未配置 {name}，此绘图后端不可用。"
+        )))
+    }
+
     fn text_key(&self, execution: &Value) -> Result<String, ImageError> {
         let backend = execution
             .get("text_backend")
@@ -436,15 +500,19 @@ impl ImageService {
             }
         };
 
+        let google = call.provider == "gemini";
+        let usage = result
+            .body
+            .as_ref()
+            .and_then(|b| b.get(if google { "usageMetadata" } else { "usage" }));
         let parsed = match call.parse(&result) {
             Ok(p) => p,
             Err(err) => {
-                let usage = result.body.as_ref().and_then(|b| b.get("usage"));
                 let _ = archive
                     .finish_request(
                         request_id,
                         "failed",
-                        result.body.as_ref(),
+                        if google { None } else { result.body.as_ref() },
                         Some(result.status),
                         result.request_id.as_deref(),
                         Some(err.code),
@@ -463,7 +531,6 @@ impl ImageService {
             }
         };
 
-        let usage = result.body.as_ref().and_then(|b| b.get("usage"));
         archive
             .finish_request(
                 request_id,
@@ -497,6 +564,7 @@ impl ImageService {
         &self,
         host: &HostClient,
         msg: &NewMessage,
+        family: ImageFamily,
         prompt: &str,
         direct: bool,
         params: &BTreeMap<String, String>,
@@ -508,20 +576,9 @@ impl ImageService {
                 "图片描述需为 1–{MAX_PROMPT_CHARS} 字。"
             )));
         }
-        let exec_cfg: ExecutionConfig = self.settings.execution_config();
+        let exec_cfg: ExecutionConfig = self.settings.execution_config(family);
         let exec_val = serde_json::to_value(&exec_cfg).unwrap();
         let (execution, extra_params) = select_image_model(&exec_val, params)?;
-        self.text_key(&execution)?;
-        if execution.get("image_backend").and_then(Value::as_str) == Some("openai")
-            && self.settings.openai_image_api_key.is_empty()
-        {
-            return Err(ImageError::msg(
-                "尚未配置 openai_image_api_key，生图功能不可用。",
-            ));
-        }
-
-        let images = reference_images(host, msg).await?;
-        let archive = self.archive().await?;
         let mut merged_params = BTreeMap::from([
             ("size".to_owned(), "auto".to_owned()),
             ("quality".to_owned(), "auto".to_owned()),
@@ -529,6 +586,10 @@ impl ImageService {
         ]);
         merged_params.extend(extra_params);
         check_backend_params(&execution, &merged_params)?;
+        self.check_image_key(&execution)?;
+        self.text_key(&execution)?;
+        let images = reference_images(host, msg).await?;
+        let archive = self.archive().await?;
 
         let owner = self.owner(msg)?;
         let job_id = archive
@@ -719,18 +780,13 @@ impl ImageService {
         } else {
             format!("模式：润色\n提示词：{final_prompt}\n")
         };
-        let size = params.get("size").map(String::as_str).unwrap_or("auto");
-        let quality = params.get("quality").map(String::as_str).unwrap_or("auto");
-        let background = params
-            .get("background")
-            .map(String::as_str)
-            .unwrap_or("auto");
+        let label = params_label(execution, params);
         Ok(format!(
             "任务 {short} 待确认\n\
              后端：{}\n\
              {head}\
-             参数：尺寸 {size} / 质量 {quality} / 背景 {background}\n\
-             回复 /image confirm 开始生成、/image cancel 取消、/image set --quality high 调参数。\n\
+             参数：{label}\n\
+             回复 /image confirm 开始生成、/image cancel 取消、/image set --size 1536x1024 调参数。\n\
              引用带图片的消息发 /image attach 可以追加参考图；需要指定任务时带上开头的编号。\n\
              10 分钟内有效。",
             backend_label(execution)
@@ -812,15 +868,10 @@ impl ImageService {
         let keys: Vec<&str> = clean_params.keys().map(String::as_str).collect();
         tracing::info!(job = short, keys = keys.join(","), "params updated");
         Ok(format!(
-            "任务 {short} 参数已更新：尺寸 {} / 质量 {} / 背景 {}。\n\
+            "任务 {short} 参数已更新：{}。\n\
              后端：{}\n\
              发送 /image confirm {short} 开始生成。",
-            merged.get("size").map(String::as_str).unwrap_or("auto"),
-            merged.get("quality").map(String::as_str).unwrap_or("auto"),
-            merged
-                .get("background")
-                .map(String::as_str)
-                .unwrap_or("auto"),
+            params_label(&updated_exec, &merged),
             backend_label(&updated_exec)
         ))
     }
@@ -849,19 +900,15 @@ impl ImageService {
             .get("image_backend")
             .and_then(Value::as_str)
             .unwrap_or("codex");
-        let login: Option<Login> = if image_backend == "openai" {
-            if self.settings.openai_image_api_key.is_empty() {
-                return Err(ImageError::msg(
-                    "尚未配置 openai_image_api_key，请在配置里填写后再确认。",
-                ));
-            }
-            None
-        } else {
+        self.check_image_key(&job.execution_config)?;
+        let login: Option<Login> = if image_backend == "codex" {
             Some(read_login_from_path(
                 &resolve_dsh_credentials_path(&self.settings.dsh_home),
                 now_unix_secs(),
                 &self.settings.dsh_account_email,
             )?)
+        } else {
+            None
         };
 
         let claimed = if retry {
@@ -919,39 +966,47 @@ impl ImageService {
             .map(String::as_str)
             .unwrap_or("auto");
 
-        let call = if claimed
-            .execution_config
-            .get("image_backend")
-            .and_then(Value::as_str)
-            == Some("openai")
+        let call = match claimed.execution_config["image_backend"]
+            .as_str()
+            .unwrap_or("codex")
         {
-            openai_image_call(
+            "gemini" => gemini::call(
+                reviewed_prompt,
+                &self.settings.gemini_api_key,
+                model,
+                &images,
+                size,
+                &self.settings.gemini_proxy,
+            ),
+            "openai" => openai_image_call(
                 reviewed_prompt,
                 &self.settings.openai_image_api_key,
                 model,
-                claimed
-                    .execution_config
-                    .get("image_base_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&self.settings.openai_base_url),
+                claimed.execution_config["image_base_url"]
+                    .as_str()
+                    .unwrap_or(""),
                 &images,
                 size,
                 quality,
                 background,
                 &self.settings.openai_proxy,
-            )
-        } else {
-            let l = login.as_ref().unwrap();
-            codex_call(
-                reviewed_prompt,
-                &l.access,
-                &l.account_id,
-                model,
-                &images,
-                size,
-                quality,
-                background,
-            )
+            ),
+            "codex" => login
+                .as_ref()
+                .ok_or_else(|| ProviderError::simple("INVALID_CODEX_CONFIGURATION"))
+                .and_then(|l| {
+                    codex_call(
+                        reviewed_prompt,
+                        &l.access,
+                        &l.account_id,
+                        model,
+                        &images,
+                        size,
+                        quality,
+                        background,
+                    )
+                }),
+            _ => Err(ProviderError::simple("INVALID_API_URL")),
         };
 
         let call = match call {
@@ -992,6 +1047,11 @@ impl ImageService {
             let _ = archive.finish_job(claimed.id, state).await;
             tracing::warn!(job = short, state, code, "generate failed");
             let header = format!("任务 {short} 生成失败\n{detail}");
+            if code == "CONTENT_REJECTED" && http_status == Some(200) {
+                return Err(ImageError::msg(format!(
+                    "{header}\n请调整描述或参考图后重新发起。"
+                )));
+            }
             if code == "CONTENT_REJECTED" {
                 return Err(ImageError::msg(format!(
                     "{header}\n管理员可发送 /image retry {short} 强制重试（会再次消耗额度）。"
@@ -1023,7 +1083,7 @@ impl ImageService {
             ));
         };
         tracing::info!(job = short, bytes = data.len(), cost = %generation_time, "generated");
-        send_reply_png(
+        send_reply_image(
             host,
             msg,
             format!("已生成图片，用时 {generation_time}"),
@@ -1107,19 +1167,21 @@ pub async fn send_reply_text(
     .await
 }
 
-async fn send_reply_png(
+async fn send_reply_image(
     host: &HostClient,
     msg: &NewMessage,
     text: String,
-    png_bytes: &[u8],
+    bytes: &[u8],
 ) -> Result<(), ImageError> {
-    // 优先写临时文件传绝对路径，避免超 ~11 MiB 的 PNG Base64 撞上 16 MiB NDJSON 单行上限。
+    let mime = image_mime(bytes).ok_or_else(|| ImageError::msg("不支持的回图格式。"))?;
+    let ext = mime.trim_start_matches("image/");
+    // 优先写临时文件传绝对路径，避免超 ~11 MiB 的图片 Base64 撞上 16 MiB NDJSON 单行上限。
     let path = std::env::temp_dir().join(format!(
-        "image-ext-{}-{}.png",
+        "image-ext-{}-{}.{ext}",
         std::process::id(),
         Uuid::new_v4()
     ));
-    tokio::fs::write(&path, png_bytes)
+    tokio::fs::write(&path, bytes)
         .await
         .map_err(|_| ImageError::msg("写入临时生图文件失败，无法发送图片。"))?;
 
@@ -1138,7 +1200,7 @@ async fn send_reply_png(
         images: vec![ExtImage {
             path: Some(path),
             base64: None,
-            mime: "image/png".into(),
+            mime: mime.into(),
             as_sticker: false,
         }],
     })

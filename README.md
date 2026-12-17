@@ -52,7 +52,7 @@ cargo build --release --manifest-path native-plugins/Cargo.toml
 
 ## 插件文档
 
-- [绘图插件 image-ext](docs/codex-image.md)：`/image gpt` 生图与引用改图，审核预览后通过 `/image confirm` 生成。
+- [绘图插件 image-ext](docs/codex-image.md)：`/image gpt` 和 `/image nano`（别名 `/image gemini`）生图与引用改图，审核预览后通过 `/image confirm` 生成。
 - Codex 订阅查询（旧 Python 实现已移除，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，默认只读复用 DSH 当前账号，也可用 `dsh_account_email` 固定查询指定账号，
   显示套餐（含 Pro Lite 等新档位）、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
   额度上涨报告 reset，上次余额不为 0% 时附上“浪费了xx%额度😭”。

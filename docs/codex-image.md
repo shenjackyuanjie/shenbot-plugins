@@ -2,12 +2,30 @@
 
 ## 安装与迁移
 
-在 `native-plugins` 下执行 `cargo build --release -p codex-ext -p image-ext`。先更新原 `codex-ext`，再安装 [绘图插件清单](examples/image.plugins.toml) 为 `plugins/image.plugins.toml`，核对路径并重载。两者可以独立运行。
+在 `native-plugins` 下执行 `cargo build --release -p codex-ext -p image-ext`。先更新原 `codex-ext`，再安装 [绘图插件清单](examples/image.plugins.toml) 为 `plugins/image.plugins.toml`，核对路径。**新增清单需要重启 shenbot**，`/bot-reload` 只更新已经登记的插件。两者可以独立运行。
 绘图读取 [config/image.toml 示例](examples/image.toml) 的 `[main]`。也可先让绘图清单指向旧 `config/codex.toml`；分开维护时复制原群白名单、PG 连接、审核和图片配置，不需要复制账单 Key。
 保留原 `codex` schema 和任务编号。旧 `/codex image` 及其快捷命令只提示迁移，不会扣费。改用 `/image gpt <描述>`，操作既有任务直接用 `/image confirm <编号>` 等。
 
 `/image gpt` 由管理员用 `image_backend` 选择 Codex 订阅或 OpenAI 图片 API。`text_backend` 单独选择 DeepSeek 或 OpenAI；`direct` 只跳过润色和后审，不跳过前审及确认。
 `/codex check` 和自动提醒由 `codex-ext` 提供，绘图进程不查询额度。配置重载只影响新任务的后端选择。
+
+## Gemini / Nano Banana
+
+`/image nano` 和 `/image gemini` 等价，使用 [Google Gemini 原生图片接口](https://ai.google.dev/gemini-api/docs/generate-content/image-generation)，不读取 DSH 登录，不走 OpenAI 或 Antigravity 订阅。`image_backend` **只管 `/image gpt`**；Gemini 无需修改该值。
+
+```toml
+# 加在本机 config/image.toml 的 [main] 内
+gemini_api_key = ""  # 填 Google AI Studio Key，留空禁用该通道
+gemini_image_model = "gemini-nano-banana-3"
+gemini_proxy = ""    # 可选 HTTP(S) 代理，独立于 openai_proxy
+```
+
+- 在原白名单群发送 `/image nano 一只折纸狐狸`，预览中检查后端、模型和画幅后 `/image confirm`。引用原图发送 `/image gemini direct 只把狐狸改为蓝色` 可以改图。`direct` 继续执行前审。
+- `--size` 默认为 `auto`，指定时按宽高比发送。例如 `--size 1536x1024` 请求 3:2，不保证固定像素。支持 1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9。`--model`、`--max` 和非 auto 的质量、背景选项仅限 GPT。
+- 默认 Nano Banana 3。其他可配置模型见 [GEMINI_MODELS](../native-plugins/image/src/config.rs)，是否可用、计费和额度以对应 Google 项目为准。
+- 图片请求仅发往 `https://generativelanguage.googleapis.com/v1/models/{model}:generateContent`，Key 仅进请求头。引用图按原顺序内联传递，存档只在请求中记摘要；最终图按实际 MIME（JPEG、PNG、WebP）保存和回传，忽略中间思考图。
+- Google 不返回图片或拦截内容时不切换通道。HTTP 200 的拦截或异常响应不能重试；HTTP 4xx/5xx 可按下述规则显式重试。Google 错误正文不入库、不回显。
+- `text_backend` 对所有绘图命令相同，创建前审核和润色也会把提示词与参考图发送到所配文本后端。
 
 ## 连接与数据边界
 
@@ -55,7 +73,7 @@
   两种后端都要求恰好一个合法工具调用：多个调用、缺少调用、参数异常、截断或请求失败均不放行，
   不降级成 auto，也不从 `output_text` 或正文推断通过（Responses 的 function_call 参数是 JSON 字符串）。
 - 本地审核被拒绝的任务不能重试；生成本身被上游
-  内容审核拒绝时同样只允许管理员强制重试，任何后端都不会自动换模型或换计费模式重发。
+  内容审核以 HTTP 4xx/5xx 拒绝时只允许管理员强制重试，任何后端都不会自动换模型或换计费模式重发。
 - 润色是中间的独立调用，不提供审核工具；实际执行的审核工具调用和归一化 decision 都进入 requests。
 - direct 跳过润色与后审，只审核原始描述和当前参考图；通过后展示草稿，仍需手动确认才生图。
 - 一条消息最多引用 5 张图片，全部按引用顺序存档并一起送审、一起作为改图参考；摘要列表同样按位置比较，顺序变了就不算同一份草稿。
@@ -76,7 +94,8 @@ HTTP/Socket.IO 受理仅记为 submitted，不能伪称 QQ 最终送达。
 ## 命令
 
 ~~~text
-/image gpt <描述>            文字生图；引用图片（最多 5 张）时按改图处理
+/image nano <描述>           Gemini 生图与改图，也可使用 /image gemini
+/image gpt <描述>            GPT 文字生图；引用图片（最多 5 张）时按改图处理
 /image gpt direct <描述>     跳过润色，直接按原描述生成
 /image set <编号>        确认前调整尺寸、质量与背景
 /image attach <编号>     引用含图片的消息，追加参考图并重新审核
@@ -101,6 +120,8 @@ HTTP/Socket.IO 受理仅记为 submitted，不能伪称 QQ 最终送达。
 `/image help` 按需显示完整命令、参数、模型差异、尺寸限制、管理员权限及重试边界。
 两者都在本地立即返回，不占查询冷却，不启动审核或生成任务；本文保留更完整的架构与存档说明。
 
+### GPT 绘图参数
+
 生成参数可写在描述前后；尺寸、质量、背景缺省为 auto，模型沿用配置或任务原值：
 
 | 参数 | 取值 | 说明 |
@@ -111,7 +132,7 @@ HTTP/Socket.IO 受理仅记为 submitted，不能伪称 QQ 最终送达。
 | --max | 无取值 | 固定选择 sunburst + 质量 max，优先于同条命令的 model/quality，与顺序无关 |
 | --background | auto/transparent/opaque | 需要透明背景时指定 |
 
-两种后端的新任务默认请求 `gpt-image-2.6-flare`，`--model flare|sunburst` 与 `--max`
+两种 GPT 后端的新任务默认请求 `gpt-image-2.6-flare`，`--model flare|sunburst` 与 `--max`
 分别选择 2.6 对应模型。保留 2.5 Flare/Sunburst 别名及各自的 `-2026-09-08` 官方快照，
 使已冻结任务仍能按原模型执行；GPT Image 2 等更早或未知模型仍直接拒绝。
 质量选项原样透传，不降档；2.6 的 API Flare/low、Sunburst/medium 和 Sunburst/max 已实测出图。
@@ -141,7 +162,7 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 官方定位：[Flare](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare)
 侧重快速的日常高质量生图；[Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst)
 侧重精细构图与编辑。2.6 新增的 complexity 本次不提供命令选项，省略时官方默认 high；
-质量缺省仍为 auto，不会自动升为 max。本轮只接静态 PNG，不处理 GIF 或 SVG。
+质量缺省仍为 auto，不会自动升为 max。GPT 只接静态 PNG，不处理 GIF 或 SVG。
 
 参数在创建任务时写入 `jobs.image_params`，预览展示的就是确认后发给上游的值。
 示例（`direct` 同样支持这些选项）：
@@ -170,7 +191,7 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 
 ## 失败后重试
 
-生成收到 HTTP 错误时，回执按中文原因、HTTP 状态、错误码、错误类型、相关参数、请求 ID、上游原文和建议分行展示，不再直接拼接 JSON。原文最多 1500 字；不会展示认证头、请求体或图片数据。普通 HTTP 400、429、5xx 等失败会附手动重试命令：
+GPT 生成收到 HTTP 错误时，回执按中文原因、HTTP 状态、错误码、错误类型、相关参数、请求 ID、上游原文和建议分行展示，不再直接拼接 JSON。原文最多 1500 字；不会展示认证头、请求体或图片数据。普通 HTTP 400、429、5xx 等失败会附手动重试命令：
 
 ~~~text
 /image retry <8 位任务编号>
@@ -221,7 +242,7 @@ API 余额与账单在 OpenAI 控制台核对，插件不查询 API 余额；`/c
 排队中的手动重试可以用 `/image cancel <编号>` 取消，取消后即使取得名额也不再生成；停止或取消不会自动恢复。
 插件卸载时排队的确认按取消处理，不再发起请求。
 
-## 模型调用
+## GPT 模型调用示例
 
 | 阶段 | 订阅 + DeepSeek（默认） | OpenAI API（独立计费） |
 | --- | --- | --- |

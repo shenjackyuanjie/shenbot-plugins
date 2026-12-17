@@ -106,6 +106,14 @@ fn http_hint(status: u16) -> Option<(&'static str, &'static str)> {
 
 fn local_hint(code: &str) -> Option<(&'static str, &'static str)> {
     match code {
+        "GEMINI_AUTH" => Some((
+            "Gemini 认证或访问权限不足",
+            "请检查 gemini_api_key、项目权限和可用地区。",
+        )),
+        "GEMINI_QUOTA" => Some((
+            "Gemini 额度不足或请求过快",
+            "请检查 Google AI Studio 中的额度和限流。",
+        )),
         "CONTENT_REJECTED" => code_hint("moderation_blocked"),
         "AUTH_EXPIRED" => type_hint("authentication_error"),
         "ACCESS_REFUSED" => type_hint("permission_error"),

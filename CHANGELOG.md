@@ -2,6 +2,8 @@
 
 ## 2026-12-17 绘图从 `codex-ext` 拆为独立插件 `image-ext`
 
+- `/image nano` 和 `/image gemini` 接入 Google AI Studio Key，默认 Nano Banana 3，支持文生图与引用改图。按任务冻结模型、画幅和后端，不回退 GPT；按真实 MIME 发送 JPEG、PNG、WebP。
+
 - `codex-ext` 0.2.0 保留订阅查询和提醒；旧绘图命令只返回迁移提示。请另装 [image-ext 0.1.0](docs/codex-image.md)，以 `/image gpt <描述>` 新建，`/image confirm` 等操作既有任务。
 - GPT 仍按 `image_backend` 使用 Codex 订阅或 OpenAI 图片 Key，审核、润色、原群确认和 PG 存档不变。支持沿用旧配置或独立维护 [image.toml](docs/examples/image.toml)。
 

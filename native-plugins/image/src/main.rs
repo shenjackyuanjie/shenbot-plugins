@@ -67,11 +67,12 @@ impl ImagePlugin {
                 ImageCommand::HelpShort => Ok(Some(commands::IMAGE_HELP.into())),
                 ImageCommand::HelpDetailed => Ok(Some(commands::IMAGE_DETAILED_HELP.into())),
                 ImageCommand::Create {
+                    family,
                     direct,
                     prompt,
                     options,
                 } => service
-                    .create(&host, &msg, &prompt, direct, &options)
+                    .create(&host, &msg, family, &prompt, direct, &options)
                     .await
                     .map(Some),
                 ImageCommand::Attach { prefix } => service

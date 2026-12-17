@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use crate::config::ImageFamily;
 use crate::image_service::{IMAGE_BACKGROUNDS, IMAGE_QUALITIES};
 
 pub const COMMAND: &str = "/image";
 
 pub const IMAGE_HELP: &str = "生图速查\n\
 /image gpt [--max] <描述>：审核润色后等待确认；引用图片可改图。\n\
+/image nano <描述>：Gemini 生图/改图，也可写 /image gemini。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
 /image confirm|cancel|status [编号]：确认、取消、查看。\n\
 /image set [编号] --model flare|sunburst；--max = Sunburst + 质量 max。\n\
@@ -17,14 +19,17 @@ Flare：最快日常生图；Sunburst：能力最强，侧重精细编辑。\n\
 pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 【生成与确认】\n\
 /image gpt <描述> [参数]：前审 → 润色 → 后审 → 预览，确认后生成。\n\
-/image gpt direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
+/image nano <描述>：Gemini API，别名 gemini，支持引用改图。\n\
+/image gpt|nano|gemini direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
 引用带图片的消息就能改图，最多 5 张；请确保引用的消息里有图片。\n\
 /image confirm|cancel|status [编号]：确认、取消或查看任务（只有一个待确认任务时可省略编号）。\n\
 草稿 10 分钟内有效，按预览中的后端和参数生成。\n\
 【确认前调整】\n\
 /image set [编号] <参数>：在确认前修改指定参数。\n\
 /image attach [编号]：引用图片追加参考图并重新审核。\n\
-【参数与模型】\n\
+【Gemini 参数】\n\
+--size auto 或 宽x高（仅指定比例，例如 1536x1024 为 3:2），不支持 GPT 模型、质量或背景选项。\n\
+【GPT 参数与模型】\n\
 --model flare|sunburst；未指定时新任务沿用默认配置，旧任务保留原模型。\n\
 --max：固定 Sunburst + 质量 max。\n\
 --quality auto/low/medium/high/xhigh/max；--background auto/transparent/opaque。\n\
@@ -124,6 +129,7 @@ pub enum ImageCommand {
     HelpShort,
     HelpDetailed,
     Create {
+        family: ImageFamily,
         direct: bool,
         prompt: String,
         options: BTreeMap<String, String>,
@@ -218,13 +224,19 @@ fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
             }
         }
 
-        "gpt" => {
+        "gpt" | "nano" | "gemini" => {
+            let family = if action == "gpt" {
+                ImageFamily::Gpt
+            } else {
+                ImageFamily::Gemini
+            };
             let direct = parts.get(1) == Some(&"direct");
             let (options, prompt) = split_image_options(&parts[if direct { 2 } else { 1 }..])?;
             if prompt.is_empty() {
-                return Err("用法：/image gpt [direct] <图片描述>".into());
+                return Err(format!("用法：/image {action} [direct] <图片描述>"));
             }
             Ok(ImageCommand::Create {
+                family,
                 direct,
                 prompt,
                 options,
@@ -240,6 +252,7 @@ mod tests {
     #[test]
     fn max_overrides_model_and_quality_regardless_of_order() {
         let ImageCommand::Create {
+            family: ImageFamily::Gpt,
             direct,
             prompt,
             options,

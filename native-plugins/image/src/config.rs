@@ -5,6 +5,23 @@ use std::{collections::BTreeSet, fmt, fs, path::Path};
 use codex_ext::config::is_valid_http_proxy;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFamily {
+    Gpt,
+    Gemini,
+}
+
+pub const GEMINI_ROOT: &str = "https://generativelanguage.googleapis.com/v1";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-nano-banana-3";
+pub const GEMINI_MODELS: &[&str] = &[
+    DEFAULT_GEMINI_MODEL,
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+    "gemini-3.1-flash-lite-image",
+    "gemini-3-pro-image",
+    "gemini-2.5-flash-image",
+];
+
 pub const DEFAULT_DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_DEEPSEEK_MODEL: &str = "deepseek-flash";
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
@@ -30,6 +47,9 @@ struct RawMainConfig {
     deepseek_api_key: String,
     deepseek_base_url: String,
     deepseek_model: String,
+    gemini_api_key: String,
+    gemini_image_model: String,
+    gemini_proxy: String,
     image_backend: String,
     text_backend: String,
     codex_image_model: String,
@@ -54,6 +74,9 @@ impl Default for RawMainConfig {
             deepseek_api_key: String::new(),
             deepseek_base_url: DEFAULT_DEEPSEEK_BASE_URL.into(),
             deepseek_model: DEFAULT_DEEPSEEK_MODEL.into(),
+            gemini_api_key: String::new(),
+            gemini_image_model: DEFAULT_GEMINI_MODEL.into(),
+            gemini_proxy: String::new(),
             image_backend: "codex".into(),
             text_backend: "deepseek".into(),
             codex_image_model: DEFAULT_IMAGE_MODEL.into(),
@@ -80,6 +103,9 @@ pub struct Settings {
     pub deepseek_api_key: String,
     pub deepseek_base_url: String,
     pub deepseek_model: String,
+    pub gemini_api_key: String,
+    pub gemini_image_model: String,
+    pub gemini_proxy: String,
     pub image_backend: String,
     pub text_backend: String,
     pub codex_image_model: String,
@@ -174,6 +200,14 @@ impl Settings {
             return Err("image：OpenAI reasoning effort 配置无效".into());
         }
 
+        let gemini_image_model = non_empty_or(raw.gemini_image_model, DEFAULT_GEMINI_MODEL);
+        if !GEMINI_MODELS.contains(&gemini_image_model.as_str()) {
+            return Err("image：gemini_image_model 不受支持，请指定 Nano Banana 图片模型".into());
+        }
+        let gemini_proxy = raw.gemini_proxy.trim().to_owned();
+        if !gemini_proxy.is_empty() && !is_valid_http_proxy(&gemini_proxy) {
+            return Err("image：gemini_proxy 需为带端口的 HTTP(S) 代理地址".into());
+        }
         let openai_proxy = raw.openai_proxy.trim().to_owned();
         if !openai_proxy.is_empty() && !is_valid_http_proxy(&openai_proxy) {
             // 代理地址可能带凭据，报错不带原值。
@@ -192,7 +226,8 @@ impl Settings {
         }
         if image_backend == "openai" && openai_image_api_key.is_empty() {
             warnings.push(
-                "image：image_backend 为 openai 但 openai_image_api_key 未配置，生图不可用".into(),
+                "image：image_backend 为 openai 但 openai_image_api_key 未配置，GPT 生图不可用"
+                    .into(),
             );
         }
 
@@ -205,6 +240,9 @@ impl Settings {
                 deepseek_api_key: raw.deepseek_api_key.trim().to_owned(),
                 deepseek_base_url: non_empty_or(raw.deepseek_base_url, DEFAULT_DEEPSEEK_BASE_URL),
                 deepseek_model: non_empty_or(raw.deepseek_model, DEFAULT_DEEPSEEK_MODEL),
+                gemini_api_key: raw.gemini_api_key.trim().to_owned(),
+                gemini_image_model,
+                gemini_proxy,
                 image_backend,
                 text_backend,
                 codex_image_model: non_empty_or(raw.codex_image_model, DEFAULT_IMAGE_MODEL),
@@ -223,7 +261,7 @@ impl Settings {
     }
 
     /// 仅冻结非秘密字段；密钥始终按用途读取当前配置。
-    pub fn execution_config(&self) -> ExecutionConfig {
+    pub fn execution_config(&self, family: ImageFamily) -> ExecutionConfig {
         let api_root = format!(
             "{}/v1",
             self.openai_base_url
@@ -237,18 +275,21 @@ impl Settings {
             .strip_suffix("/v1")
             .unwrap_or_else(|| self.deepseek_base_url.trim_end_matches('/'))
             .to_owned();
+        let (image_backend, image_model, image_base_url) = match family {
+            ImageFamily::Gemini => ("gemini", &self.gemini_image_model, GEMINI_ROOT),
+            ImageFamily::Gpt if self.image_backend == "openai" => {
+                ("openai", &self.openai_image_model, api_root.as_str())
+            }
+            ImageFamily::Gpt => (
+                "codex",
+                &self.codex_image_model,
+                "https://chatgpt.com/backend-api/codex",
+            ),
+        };
         ExecutionConfig {
-            image_backend: self.image_backend.clone(),
-            image_model: if self.image_backend == "openai" {
-                self.openai_image_model.clone()
-            } else {
-                self.codex_image_model.clone()
-            },
-            image_base_url: if self.image_backend == "openai" {
-                api_root.clone()
-            } else {
-                "https://chatgpt.com/backend-api/codex".into()
-            },
+            image_backend: image_backend.into(),
+            image_model: image_model.clone(),
+            image_base_url: image_base_url.into(),
             text_backend: self.text_backend.clone(),
             text_model: if self.text_backend == "openai" {
                 self.openai_text_model.clone()
