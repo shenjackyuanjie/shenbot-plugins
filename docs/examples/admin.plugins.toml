@@ -17,4 +17,5 @@ args = ["--config", 'D:\githubs\ica\ica-plugin\config\group_door.toml']
 reload_mode = "serial"
 drain_timeout_ms = 15000
 auto_restart = true
-allow_self_reload = false
+# 允许宿主管理员通过 /admin upgrade [git] 构建后请求重载；需可信本地源码。
+allow_self_reload = true

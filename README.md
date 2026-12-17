@@ -50,6 +50,15 @@
 cargo build --release --manifest-path native-plugins/Cargo.toml
 ```
 
+### 管理员升级原生插件
+
+五个插件共用 `ica-ext-sdk::utils::CargoUpgrade`，以插件 ID 为命令名：`/admin upgrade`、`/query upgrade`、`/noticer upgrade`、`/codex upgrade`、`/image upgrade`。`/sr` 与 `/hm` 属于同一个 `query`，签到与群管属于 `admin`。
+
+- `/image upgrade` 从本地源码构建 `image-ext`，成功后请求宿主热重载该插件。`/image upgrade git` 先检查已跟踪文件干净，再对 `ica-plugin` 当前分支执行 `git pull --ff-only --no-rebase`。其他四个前缀相同。
+- Git 模式更新的是共享仓库，但只构建并重载指定插件，不更新相邻的 `ica-bot`；首次编译请先将相邻 SDK 更新到含 `CargoUpgrade` 的版本。构建失败不重载，不自动回滚已拉取的代码。仅重载现有二进制请用 `/bot-reload-<宿主编号> <插件ID>`。
+- 限宿主管理员直接发送，引用消息和机器人自发消息不会触发。遵循宿主房间限制，`codex` 和 `image` 还要求在各自白名单群内使用。五个进程共用构建锁，冲突时稍后再试。宿主受理不代表新版启动成功，使用 `/bot-ls` 核对。
+- 确保源码与上游可信，Bot 可以非交互地运行 Git 和 Cargo。清单中 `allow_self_reload = true` 才能自行重载，修改清单后需重启宿主。`admin` 的 `working_dir` 为 `ica-plugin` 根目录，另外四个为 `native-plugins`，`binary` 应指向对应的 `native-plugins/target/release` 产物。
+
 ## 插件文档
 
 - [绘图插件 image-ext](docs/codex-image.md)：`/image gpt` 和 `/image nano`（别名 `/image gemini`）生图与引用改图，审核预览后通过 `/image confirm` 生成。

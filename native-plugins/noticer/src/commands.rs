@@ -56,6 +56,7 @@ pub fn format_help_reply(config: &Config) -> String {
          提问: POST /v1/ask 后读取 GET /v1/asks/{{id}}/events（SSE 快照流）\n\
          文档: curl http://{}:{}/\n\
          状态: curl -H 'Authorization: Bearer <token>' http://{}:{}/status\n\
+         /noticer upgrade [git]：宿主管理员构建并热重载，可选先快进更新。\n\
          可用 room 名:\n\
          {rooms_text}",
         config.settings.host,
@@ -90,10 +91,22 @@ pub async fn handle_message(
         text: Some(reply),
         images: Vec::new(),
     };
-    // 命令回复同样是机器人的出站消息，登记进回显 FIFO 以免抢占提问回显的绑定。
-    asks.note_outbound(msg.room_id, None);
-    if let Err(err) = host.send_message(send).await {
-        asks.forget_outbound(msg.room_id, None);
+    if let Err(err) = send_reply(host, asks, send).await {
         tracing::warn!(room_id = msg.room_id, %err, "noticer：回复命令消息失败");
     }
+}
+
+/// 包括升级进度在内的命令回执也要登记，避免抢占提问的回显绑定。
+pub async fn send_reply(
+    host: &HostClient,
+    asks: &AskStore,
+    send: SendMessage,
+) -> Result<(), ica_ext_sdk::SdkError> {
+    let room = send.room_id;
+    asks.note_outbound(room, None);
+    let result = host.send_message(send).await;
+    if result.is_err() {
+        asks.forget_outbound(room, None);
+    }
+    result
 }

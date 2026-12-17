@@ -31,6 +31,12 @@ use tokio::{
     task::JoinHandle,
 };
 
+const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
+    command: commands::COMMAND,
+    package: env!("CARGO_PKG_NAME"),
+    workspace: ".",
+};
+
 #[derive(Parser, Debug)]
 #[command(
     name = "noticer-ext",
@@ -254,6 +260,14 @@ impl PluginHandler for Handler {
 
     async fn on_message(&self, host: HostClient, msg: NewMessage) {
         if self.plugin.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        if UPGRADE
+            .handle_with(&host, &msg, |reply| {
+                commands::send_reply(&host, &self.plugin.asks, reply)
+            })
+            .await
+        {
             return;
         }
         self.plugin.asks.receive(&AskInbound::from(&msg));

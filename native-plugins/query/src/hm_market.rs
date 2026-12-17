@@ -22,6 +22,7 @@ pub const INVITE_TEST_WAP_PREFIX: &str = "https://appgallery.huawei.com/link/inv
 const MAX_AUTO_LINKS: usize = 8;
 
 pub const HELP_MSG: &str = "鸿蒙应用市场信息查询 v0.10.0\n\
+/query upgrade [git]：宿主管理员构建并热重载，可选先快进更新。\n\
 /hm pkg <包名>          按包名查询，可继续换行输入多个\n\
 /hm id <应用ID>         按 App ID 查询，可继续换行输入多个\n\
 /hm detail pkg <包名>   查看应用完整详情\n\

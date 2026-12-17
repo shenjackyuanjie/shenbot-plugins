@@ -29,6 +29,7 @@ pub fn help_message() -> String {
          {WARM_CMD} - 签到7天内有活动的群\n\
          {HOT_CMD} - 签到半天内有活动的群\n\
          {WANT_CMD} <24小时制(10:00)> - 在下一次指定时间签到当前群\n\
+         /admin upgrade [git]：宿主管理员构建并热重载，可选先快进更新。\n\
          {HELP_CMD} - 查看帮助信息\n\
          {CMD_PREFIX} - 查看帮助信息\n"
     )

@@ -1,5 +1,10 @@
 # 插件市场更新日志
 
+## 2026-12-17 原生插件支持管理员自助升级
+
+- `admin-ext` / `query-ext` 0.1.1、`noticer-ext` 0.5.1、`codex-ext` / `image-ext` 0.2.1：新增 `/<插件ID> upgrade [git]`，由 SDK 统一校验宿主管理员并互斥构建；加 `git` 先快进更新。构建成功才请求热重载。
+- 清单示例开启 `allow_self_reload`。已有部署先同步相邻 `ica-bot` 的 SDK，按[部署说明](README.md#管理员升级原生插件)更新清单并重启宿主。
+
 ## 2026-12-17 `image-ext` 0.2.0 支持 Gemini 高画质和独立 8K
 
 - `/image nano` 与 `/image gemini` 支持 `--max`（4K + HIGH）、`--thinking` 和 `--res`。8K 仅由显式 `--res 8K` 或 `--res8k` 开启；`/image set` 可调整，确认后按已保存的档位生成和重试。GPT 的 `--max` 仍为 Sunburst + max。

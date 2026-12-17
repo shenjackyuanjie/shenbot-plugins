@@ -20,12 +20,19 @@ use crate::{config::GroupDoorConfig, sign::SignService, state::RuntimeState};
 pub const PLUGIN_ID: &str = "admin";
 pub const PLUGIN_NAME: &str = "群管与签到工具集";
 
+const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
+    command: "/admin",
+    package: env!("CARGO_PKG_NAME"),
+    workspace: "native-plugins",
+};
+
 pub fn plugin_manifest() -> PluginManifest {
     PluginManifest {
         id: PLUGIN_ID.into(),
         name: PLUGIN_NAME.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         subscribe: Subscribe {
+            commands: vec![UPGRADE.command.into()],
             all_messages: true,
             system_messages: true,
             join_requests: true,
@@ -88,6 +95,9 @@ impl PluginHandler for AdminHandler {
     }
 
     async fn on_message(&self, host: HostClient, message: NewMessage) {
+        if UPGRADE.handle(&host, &message).await {
+            return;
+        }
         group_door::handle_message(&self.state, &host, &message).await;
         bridge_query::handle_message(&self.state, &host, &message).await;
         self.sign.handle_message(&self.state, &host, &message).await;

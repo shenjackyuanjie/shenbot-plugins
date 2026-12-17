@@ -23,6 +23,12 @@ use tokio::sync::Notify;
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 
+const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
+    command: "/query",
+    package: env!("CARGO_PKG_NAME"),
+    workspace: ".",
+};
+
 #[derive(Parser, Debug)]
 #[command(
     name = "query-ext",
@@ -144,6 +150,9 @@ impl PluginHandler for Handler {
             return;
         }
 
+        if UPGRADE.handle(&host, &msg).await {
+            return;
+        }
         if let Some(action) = sr_info::parse_message(&msg) {
             let guard = self.plugin.tasks.enter();
             let plugin = self.plugin.clone();
@@ -217,7 +226,11 @@ async fn main() -> anyhow::Result<()> {
         name: "外部查询工具集".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         subscribe: Subscribe {
-            commands: vec![sr_info::CMD_PREFIX.into(), hm_market::CMD_PREFIX.into()],
+            commands: vec![
+                UPGRADE.command.into(),
+                sr_info::CMD_PREFIX.into(),
+                hm_market::CMD_PREFIX.into(),
+            ],
             all_messages: true,
             ..Subscribe::default()
         },

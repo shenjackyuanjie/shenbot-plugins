@@ -20,6 +20,7 @@ pub const HELP_MSG: &str = "sr info-0.2.2\n\
 在 QQ 群内获取 SimpleRockets (1) 的存档/飞船信息\n\
 \n\
 命令列表：\n\
+/query upgrade [git]：宿主管理员构建并热重载，可选先快进更新。\n\
 /sr help - 显示本帮助信息\n\
 /sr last - 显示最新数据（自动识别类型）\n\
 /sr last ship - 显示最新飞船数据\n\

@@ -29,6 +29,12 @@ use ica_ext_sdk::{
 };
 use tokio::sync::{Mutex, Notify, RwLock};
 
+const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
+    command: commands::COMMAND,
+    package: env!("CARGO_PKG_NAME"),
+    workspace: ".",
+};
+
 #[derive(Parser, Debug)]
 #[command(name = "codex-ext", about = "ICA 外部插件：Codex 订阅额度")]
 struct Cli {
@@ -330,6 +336,9 @@ impl PluginHandler for Handler {
             .allowed_groups
             .contains(&(-msg.room_id))
         {
+            return;
+        }
+        if UPGRADE.handle(&host, &msg).await {
             return;
         }
         let Some(parsed) = commands::parse_command(&msg.content) else {

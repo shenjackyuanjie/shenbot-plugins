@@ -23,6 +23,12 @@ use tokio::{
     task::JoinSet,
 };
 
+const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
+    command: commands::COMMAND,
+    package: env!("CARGO_PKG_NAME"),
+    workspace: ".",
+};
+
 #[derive(Parser, Debug)]
 #[command(name = "image-ext", about = "ICA 外部插件：多后端绘图")]
 struct Cli {
@@ -171,6 +177,9 @@ impl PluginHandler for Handler {
             .allowed_groups
             .contains(&(-msg.room_id))
         {
+            return;
+        }
+        if UPGRADE.handle(&host, &msg).await {
             return;
         }
         let Some(parsed) = commands::parse_command(&msg.content) else {
