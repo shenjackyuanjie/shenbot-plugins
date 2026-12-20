@@ -1,4 +1,4 @@
--- 仅由 Archive::initialize 在单个事务及迁移锁内执行；不改动 DSH 的任何表。
+-- 基础结构 v5；Archive::initialize 在同一事务及迁移锁内接着执行后续迁移。
 CREATE SCHEMA IF NOT EXISTS {schema};
 CREATE TABLE {schema}.schema_version (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),

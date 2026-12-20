@@ -70,7 +70,8 @@ gemini_proxy = ""    # 可选 HTTP(S) 代理，独立于 openai_proxy
 
 正式 schema 固定为 codex，初始化只创建本模块的表；发现同名 schema 有未知数据时拒绝接管。
 迁移在事务和迁移锁内执行，不修改其他 schema，不创建扩展或提升数据库用户权限。
-当前结构版本为 5：版本 1 补建 `jobs.image_params`，版本 2 给 `job_assets` 加 `position` 并把主键扩成 `(job_id, role, position)`；版本 3 给任务与请求增加 `generation_attempt`，生成唯一索引改为 `(job_id, generation_attempt)`；版本 4 增加 `jobs.execution_config`，冻结任务所用后端、模型、端点与推理强度。历史请求默认属于首次尝试（0），历史任务保持空快照并沿用旧后端，不借迁移套用当前全局配置；生图服务首次使用时在迁移锁内自动升级。
+当前结构版本为 6：从版本 5 升级只新增 `reference_sources` 来源索引，不改写旧任务或图片，生图服务首次使用时在迁移锁内自动升级。
+更早版本依次补建 `jobs.image_params`、参考图 `position`、`generation_attempt` 和 `jobs.execution_config`；旧任务保留原有后端和配置语义。旧版插件无法打开版本 6 归档，回滚前请先备份并核对结构版本。
 现有依赖已经包含 psycopg、Pillow，无需再引入 ORM 或独立数据库服务。
 
 ## 归档内容
@@ -82,6 +83,7 @@ gemini_proxy = ""    # 可选 HTTP(S) 代理，独立于 openai_proxy
 | requests | 每次前审、润色、后审、生图及额度请求的阶段、模型、请求正文、响应、HTTP 状态、上游请求 ID、usage 和时间 |
 | assets | 实际图片 bytea、SHA-256、MIME、大小与尺寸，按摘要去重 |
 | job_assets | 任务与参考图（可多张，按引用顺序）、生成原图、QQ 发送副本之间的关联 |
+| reference_sources | 同一机器人账号、同一会话中，被引用消息的 ID 与已归档参考图的对应关系 |
 | events | 草稿就绪、确认、取消、回图及恢复等审计事件 |
 
 参考图与原图都保存二进制，不只记录本地路径或临时 CDN URL。备份 codex schema 时包含图片数据；
@@ -216,6 +218,8 @@ API 模式的尺寸宽高仍必须能被 16 整除；创建、调整时直接检
 确认前还可以用 `/image attach <编号>` 追加参考图：单条消息最多 5 张、总量 16 MB 以内。
 参考图参与审核，所以追加会作废已冻结的草稿并把任务退回审核状态；direct 重新前审一次，润色模式重新跑前审、润色和后审，再给新预览；
 原任务跑过润色就继续润色，direct 任务保持直出。
+
+引用图片第一次成功归档时会登记来源；再次引用同一条消息时，若引用仍包含相同数量的图片，插件会按原顺序从 PostgreSQL 读图，不再请求 QQ 地址。缓存跨插件重载和重启，不跨机器人账号或会话；首次未归档或只有旧版归档且 QQ 图片已不可下载时，仍需重发图片。
 
 确认或手动重试拿到生成名额后，按任务冻结的后端与图片模型显示预计耗时；未知组合提示 1–2 分钟。
 估计值来自 2026-12-17 对 `codex.requests` 中 262 次成功生成的统计，只计 `generate` 阶段的 `finished_at - started_at`。

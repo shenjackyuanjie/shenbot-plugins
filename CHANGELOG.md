@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-21 `image-ext` 0.3.1 复用过期引用图片
+
+- `/image gpt`、`/image nano` 和 `/image attach` 可复用同一会话里已归档的引用图片，即使 QQ 下载地址已经失效。只新增来源索引，不另存一份图；旧版归档未记录引用来源，无法自动回填。
+
 ## 2026-12-20 明确绘图订阅账号与额度查询账号独立配置
 
 - `/image gpt` 的 Codex 订阅账号由 `image.toml` 的 `dsh_account_email` 独立决定：留空跟随 DSH `activeId`，填写后只固定绘图账号；`/codex check` 与自动提醒继续由 `codex.toml` 的同名字段独立控制。补充[绘图说明](docs/codex-image.md)和[配置示例](docs/examples/image.toml)。

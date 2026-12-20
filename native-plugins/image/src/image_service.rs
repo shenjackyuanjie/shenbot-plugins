@@ -8,14 +8,17 @@ use std::{
 };
 
 use chrono::FixedOffset;
-use ica_ext_sdk::{HostClient, Image as ExtImage, NewMessage, SendMessage};
+use ica_ext_sdk::{HostClient, Image as ExtImage, MessageFile, NewMessage, SendMessage};
 use reqwest::Client;
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use crate::{
-    archive::{Archive, ArchiveError, MAX_REFERENCES, Scope},
+    archive::{
+        Archive, ArchiveError, MAX_REFERENCE_TOTAL_BYTES, MAX_REFERENCES, MAX_REPLY_IMAGE_BYTES,
+        Scope,
+    },
     config::{ExecutionConfig, ImageFamily, Settings, gemini_root},
     error_messages::{format_provider_error, format_transport_error},
     providers::{
@@ -30,8 +33,6 @@ use codex_ext::{
 };
 
 pub const MAX_PROMPT_CHARS: usize = 2000;
-const MAX_REPLY_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_REFERENCE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 pub const IMAGE_QUALITIES: &[&str] = &["auto", "low", "medium", "high", "xhigh", "max"];
 pub const IMAGE_BACKGROUNDS: &[&str] = &["auto", "transparent", "opaque"];
 
@@ -429,12 +430,34 @@ async fn download_image(url: &str) -> Result<Vec<u8>, ImageError> {
     Ok(data)
 }
 
-pub async fn reference_images(
+async fn fetch_reference(host: &HostClient, item: &MessageFile) -> Result<Vec<u8>, ImageError> {
+    if !item.url.is_empty() {
+        return download_image(&item.url).await;
+    }
+    let Some(fid) = item.fid.as_deref().filter(|s| !s.is_empty()) else {
+        return Err(ImageError::msg("无法读取引用图片，请重新发送。"));
+    };
+    let url = host
+        .get_nt_pic_url(fid)
+        .await
+        .map_err(|_| ImageError::msg("无法从 QQ 取回引用图片，请重新发送。"))?;
+    download_image(&url).await
+}
+
+#[derive(Default)]
+struct ReferenceBatch<'a> {
+    reply_id: Option<&'a str>,
+    images: Vec<Vec<u8>>,
+}
+
+async fn reference_images<'a>(
+    archive: &Archive,
+    account: i64,
+    msg: &'a NewMessage,
     host: &HostClient,
-    msg: &NewMessage,
-) -> Result<Vec<Vec<u8>>, ImageError> {
+) -> Result<ReferenceBatch<'a>, ImageError> {
     let Some(reply) = msg.reply_to.as_ref() else {
-        return Ok(Vec::new());
+        return Ok(ReferenceBatch::default());
     };
     let images: Vec<_> = reply
         .files
@@ -445,7 +468,7 @@ pub async fn reference_images(
         if !reply.files.is_empty() {
             return Err(ImageError::msg("引用的消息里没有可编辑的图片。"));
         }
-        return Ok(Vec::new());
+        return Ok(ReferenceBatch::default());
     }
     if images.len() > MAX_REFERENCES {
         return Err(ImageError::msg(format!(
@@ -453,20 +476,19 @@ pub async fn reference_images(
         )));
     }
 
+    let reply_id = Some(reply.msg_id.as_str()).filter(|id| !id.trim().is_empty());
+    if let Some(id) = reply_id
+        && let Some(images) = archive
+            .cached_references(account, msg.room_id, id, images.len())
+            .await?
+    {
+        return Ok(ReferenceBatch { reply_id, images });
+    }
+
     let mut collected = Vec::with_capacity(images.len());
     let mut total = 0usize;
     for item in images {
-        let url = if !item.url.is_empty() {
-            item.url.clone()
-        } else {
-            let Some(fid) = item.fid.as_deref().filter(|s| !s.is_empty()) else {
-                return Err(ImageError::msg("无法读取引用图片，请重新发送。"));
-            };
-            host.get_nt_pic_url(fid)
-                .await
-                .map_err(|_| ImageError::msg("无法从 QQ 取回引用图片，请重新发送。"))?
-        };
-        let bytes = download_image(&url).await?;
+        let bytes = fetch_reference(host, item).await?;
         total += bytes.len();
         if total > MAX_REFERENCE_TOTAL_BYTES {
             return Err(ImageError::msg(
@@ -475,7 +497,10 @@ pub async fn reference_images(
         }
         collected.push(bytes);
     }
-    Ok(collected)
+    Ok(ReferenceBatch {
+        reply_id,
+        images: collected,
+    })
 }
 
 #[derive(Clone)]
@@ -688,10 +713,10 @@ impl ImageService {
         check_backend_params(&execution, &merged_params)?;
         self.check_image_key(&execution)?;
         self.text_key(&execution)?;
-        let images = reference_images(host, msg).await?;
-        let archive = self.archive().await?;
-
         let owner = self.owner(msg)?;
+        let archive = self.archive().await?;
+        let ReferenceBatch { reply_id, images } =
+            reference_images(&archive, owner.0, msg, host).await?;
         let job_id = archive
             .create_job(
                 owner,
@@ -703,11 +728,9 @@ impl ImageService {
             .await?;
         let short = &job_id.to_string()[..8];
         tracing::info!(job = short, chars, references = images.len(), "create");
-        for (pos, data) in images.iter().enumerate() {
-            archive
-                .put_image(job_id, "reference", data, None, pos as i32)
-                .await?;
-        }
+        archive
+            .initial_references(job_id, reply_id, &images)
+            .await?;
         self.review(
             &archive,
             job_id,
@@ -903,11 +926,14 @@ impl ImageService {
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
         self.text_key(&job.execution_config)?;
-        let images = reference_images(host, msg).await?;
+        let ReferenceBatch { reply_id, images } =
+            reference_images(&archive, owner.0, msg, host).await?;
         if images.is_empty() {
             return Err(ImageError::msg("请引用带图片的消息再执行 attach。"));
         }
-        let total = archive.append_references(job.id, owner, &images).await?;
+        let total = archive
+            .append_references(job.id, owner, reply_id, &images)
+            .await?;
         let merged = archive.images(job.id, "reference").await?;
         let short = &job.id.to_string()[..8];
         tracing::info!(

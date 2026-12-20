@@ -1,4 +1,4 @@
-//! Codex 专用 PostgreSQL 归档与确认闸门；兼容 Python 版 codex schema v5。
+//! 绘图 PostgreSQL 归档与确认闸门；从旧 codex schema 自动迁移。
 
 use std::{fmt, io::Cursor, str::FromStr, sync::OnceLock, time::Duration};
 
@@ -11,9 +11,12 @@ use thiserror::Error;
 use tokio_postgres::{Client, NoTls, Row};
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
 pub const MAX_REFERENCES: usize = 5;
+pub const MAX_REPLY_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_REFERENCE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const SCHEMA_SQL: &str = include_str!("../schema.sql");
+const SCHEMA_V6_SQL: &str = include_str!("../schema_v6.sql");
 
 /// (bot_account, room_id, sender_id_or_none_for_admin_delegate)
 pub type Scope = (i64, i64, Option<i64>);
@@ -240,10 +243,9 @@ fn validate_execution_request(
     Ok(())
 }
 
-fn image_meta(
-    data: &[u8],
-    original: bool,
-) -> Result<(String, &'static str, i32, i32), ArchiveError> {
+type ImageMeta = (String, &'static str, i32, i32);
+
+fn image_meta(data: &[u8], original: bool) -> Result<ImageMeta, ArchiveError> {
     if data.is_empty() || data.len() > 50 * 1024 * 1024 {
         return Err(ArchiveError::msg("图片超过存档大小限制。"));
     }
@@ -414,6 +416,12 @@ impl Archive {
                 .map_err(Self::db_err)?;
                 version = 5;
             }
+            if version == 5 {
+                tx.batch_execute(&self.sql(SCHEMA_V6_SQL))
+                    .await
+                    .map_err(Self::db_err)?;
+                version = 6;
+            }
             if version != SCHEMA_VERSION {
                 return Err(ArchiveError::msg("codex 存档版本不兼容，停止初始化。"));
             }
@@ -422,6 +430,9 @@ impl Archive {
         }
 
         tx.batch_execute(&self.sql(SCHEMA_SQL))
+            .await
+            .map_err(Self::db_err)?;
+        tx.batch_execute(&self.sql(SCHEMA_V6_SQL))
             .await
             .map_err(Self::db_err)?;
         tx.commit().await.map_err(Self::db_err)?;
@@ -1092,7 +1103,7 @@ impl Archive {
         request_id: Option<Uuid>,
         position: i32,
     ) -> Result<String, ArchiveError> {
-        if !matches!(role, "reference" | "original" | "delivery") || position < 0 {
+        if !matches!(role, "original" | "delivery") || position < 0 {
             return Err(ArchiveError::msg("图片用途无效或超过存档大小限制。"));
         }
         let (digest, media_type, width, height) = image_meta(data, role == "original")?;
@@ -1102,25 +1113,13 @@ impl Archive {
 
         let job = tx
             .query_opt(
-                &self.sql("SELECT state FROM {schema}.jobs WHERE id=$1 FOR UPDATE"),
+                &self.sql("SELECT id FROM {schema}.jobs WHERE id=$1 FOR UPDATE"),
                 &[&job_id],
             )
             .await
             .map_err(Self::db_err)?;
-        let Some(job) = job else {
+        if job.is_none() {
             return Err(ArchiveError::msg("图片所属任务不存在。"));
-        };
-        if role == "reference" {
-            let started = tx
-                .query_opt(
-                    &self.sql("SELECT id FROM {schema}.requests WHERE job_id=$1 LIMIT 1"),
-                    &[&job_id],
-                )
-                .await
-                .map_err(Self::db_err)?;
-            if job.get::<_, String>("state") != "reviewing" || started.is_some() {
-                return Err(ArchiveError::msg("任务已经在审核了，没法再改参考图。"));
-            }
         }
         if let Some(req_id) = request_id {
             let row = tx
@@ -1164,19 +1163,80 @@ impl Archive {
         Ok(digest)
     }
 
+    pub async fn cached_references(
+        &self,
+        account: i64,
+        room_id: i64,
+        reply_id: &str,
+        image_count: usize,
+    ) -> Result<Option<Vec<Vec<u8>>>, ArchiveError> {
+        let client = self.connect().await?;
+        let rows = client
+            .query(
+                &self.sql(
+                    "SELECT a.data,a.sha256 FROM {schema}.reference_sources r \
+                     JOIN {schema}.jobs b ON b.id=r.job_id AND b.account=r.account AND b.room_id=r.room_id \
+                     JOIN {schema}.job_assets j ON j.job_id=b.id AND j.role='reference' \
+                          AND j.position>=r.first_position AND j.position<r.first_position+r.image_count \
+                     JOIN {schema}.assets a ON a.sha256=j.sha256 \
+                     WHERE r.account=$1 AND r.room_id=$2 AND r.reply_message_id=$3 AND r.image_count=$4 \
+                     ORDER BY j.position",
+                ),
+                &[&account, &room_id, &reply_id, &(image_count as i32)],
+            )
+            .await
+            .map_err(Self::db_err)?;
+        if rows.len() != image_count {
+            return Ok(None);
+        }
+        checked_image_data(&rows).map(Some)
+    }
+
+    pub async fn initial_references(
+        &self,
+        job_id: Uuid,
+        reply_id: Option<&str>,
+        images: &[Vec<u8>],
+    ) -> Result<(), ArchiveError> {
+        if images.is_empty() {
+            return Ok(());
+        }
+        let metas = reference_metas(images)?;
+        let mut client = self.connect().await?;
+        let tx = client.transaction().await.map_err(Self::db_err)?;
+        let job = tx
+            .query_opt(
+                &self.sql("SELECT state FROM {schema}.jobs WHERE id=$1 FOR UPDATE"),
+                &[&job_id],
+            )
+            .await
+            .map_err(Self::db_err)?;
+        let started = tx
+            .query_opt(
+                &self.sql("SELECT 1 FROM {schema}.requests WHERE job_id=$1 LIMIT 1"),
+                &[&job_id],
+            )
+            .await
+            .map_err(Self::db_err)?;
+        if job.is_none_or(|row| row.get::<_, &str>("state") != "reviewing") || started.is_some() {
+            return Err(ArchiveError::msg("任务已经在审核了，没法再改参考图。"));
+        }
+        self.store_references(&tx, job_id, reply_id, 0, images, &metas)
+            .await?;
+        tx.commit().await.map_err(Self::db_err)
+    }
+
     pub async fn append_references(
         &self,
         job_id: Uuid,
         owner: Scope,
+        reply_id: Option<&str>,
         images: &[Vec<u8>],
     ) -> Result<usize, ArchiveError> {
         if images.is_empty() {
             return Err(ArchiveError::msg("没有需要追加的参考图。"));
         }
-        let mut metas = Vec::with_capacity(images.len());
-        for data in images {
-            metas.push(image_meta(data, false)?);
-        }
+        let metas = reference_metas(images)?;
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
 
@@ -1217,31 +1277,8 @@ impl Archive {
             )));
         }
 
-        let first = last + 1;
-        for (offset, (digest, media_type, width, height)) in metas.iter().enumerate() {
-            let data = images[offset].as_slice();
-            let bytes_len = data.len() as i32;
-            let pos = first + offset as i32;
-            tx.execute(
-                &self.sql(
-                    "INSERT INTO {schema}.assets(sha256,media_type,width,height,bytes,data) \
-                     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(sha256) DO NOTHING",
-                ),
-                &[digest, media_type, width, height, &bytes_len, &data],
-            )
-            .await
-            .map_err(Self::db_err)?;
-            tx.execute(
-                &self.sql(
-                    "INSERT INTO {schema}.job_assets(job_id,sha256,role,position,request_id) \
-                     VALUES ($1,$2,'reference',$3,NULL)",
-                ),
-                &[&job_id, digest, &pos],
-            )
-            .await
-            .map_err(Self::db_err)?;
-        }
-
+        self.store_references(&tx, job_id, reply_id, last + 1, images, &metas)
+            .await?;
         tx.execute(
             &self.sql(
                 "UPDATE {schema}.jobs SET state='reviewing',reviewed_prompt=NULL,approval_digest=NULL,\
@@ -1260,6 +1297,61 @@ impl Archive {
         .await?;
         tx.commit().await.map_err(Self::db_err)?;
         Ok(count as usize + images.len())
+    }
+
+    async fn store_references(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        job_id: Uuid,
+        reply_id: Option<&str>,
+        first: i32,
+        images: &[Vec<u8>],
+        metas: &[ImageMeta],
+    ) -> Result<(), ArchiveError> {
+        for (offset, (digest, media_type, width, height)) in metas.iter().enumerate() {
+            let data = images[offset].as_slice();
+            let bytes_len = data.len() as i32;
+            let pos = first + offset as i32;
+            tx.execute(
+                &self.sql(
+                    "INSERT INTO {schema}.assets(sha256,media_type,width,height,bytes,data) \
+                     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(sha256) DO NOTHING",
+                ),
+                &[digest, media_type, width, height, &bytes_len, &data],
+            )
+            .await
+            .map_err(Self::db_err)?;
+            let inserted = tx
+                .execute(
+                    &self.sql(
+                        "INSERT INTO {schema}.job_assets(job_id,sha256,role,position,request_id) \
+                     VALUES ($1,$2,'reference',$3,NULL) \
+                     ON CONFLICT(job_id,role,position) DO UPDATE SET sha256=EXCLUDED.sha256 \
+                     WHERE {schema}.job_assets.sha256=EXCLUDED.sha256",
+                    ),
+                    &[&job_id, digest, &pos],
+                )
+                .await
+                .map_err(Self::db_err)?;
+            if inserted == 0 {
+                return Err(ArchiveError::msg("已有对应图片存档。"));
+            }
+        }
+
+        if let Some(reply_id) = reply_id {
+            // 一条来源只登记第一批完整参考图；并发请求不能拼出一批混合图。
+            tx.execute(
+                &self.sql(
+                    "INSERT INTO {schema}.reference_sources(account,room_id,reply_message_id,job_id,first_position,image_count) \
+                     SELECT account,room_id,$2,id,$3,$4 FROM {schema}.jobs WHERE id=$1 \
+                     ON CONFLICT(account,room_id,reply_message_id) DO NOTHING",
+                ),
+                &[&job_id, &reply_id, &first, &(images.len() as i32)],
+            )
+            .await
+            .map_err(Self::db_err)?;
+        }
+        Ok(())
     }
 
     pub async fn has_stage(&self, job_id: Uuid, stage: &str) -> Result<bool, ArchiveError> {
@@ -1288,16 +1380,7 @@ impl Archive {
             )
             .await
             .map_err(Self::db_err)?;
-        let mut stored = Vec::with_capacity(rows.len());
-        for row in rows {
-            let data: Vec<u8> = row.get("data");
-            let expected_hash: String = row.get("sha256");
-            if hex::encode(Sha256::digest(&data)) != expected_hash {
-                return Err(ArchiveError::msg("图片校验失败，无法发送。"));
-            }
-            stored.push(data);
-        }
-        Ok(stored)
+        checked_image_data(&rows)
     }
 
     pub async fn image(&self, job_id: Uuid, role: &str) -> Result<Option<Vec<u8>>, ArchiveError> {
@@ -1342,6 +1425,29 @@ impl Archive {
         .map_err(Self::db_err)?;
         Ok(())
     }
+}
+
+fn reference_metas(images: &[Vec<u8>]) -> Result<Vec<ImageMeta>, ArchiveError> {
+    if images.len() > MAX_REFERENCES
+        || images.iter().any(|data| data.len() > MAX_REPLY_IMAGE_BYTES)
+        || images.iter().map(Vec::len).sum::<usize>() > MAX_REFERENCE_TOTAL_BYTES
+    {
+        return Err(ArchiveError::msg("引用图片数量或大小超过限制。"));
+    }
+    images.iter().map(|data| image_meta(data, false)).collect()
+}
+
+fn checked_image_data(rows: &[Row]) -> Result<Vec<Vec<u8>>, ArchiveError> {
+    rows.iter()
+        .map(|row| {
+            let data: Vec<u8> = row.get("data");
+            let expected_hash: &str = row.get("sha256");
+            if hex::encode(Sha256::digest(&data)) != expected_hash {
+                return Err(ArchiveError::msg("图片校验失败，无法发送。"));
+            }
+            Ok(data)
+        })
+        .collect()
 }
 
 fn job_from_row(row: &Row, forced_retry: bool) -> JobRow {
