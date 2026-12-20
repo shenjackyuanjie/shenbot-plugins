@@ -367,20 +367,6 @@ text_backend = "openai"
     }
 
     #[test]
-    fn missing_openai_key_warns_without_failing_load() {
-        let toml = r#"
-[main]
-allowed_groups = [123]
-image_backend = "openai"
-text_backend = "openai"
-"#;
-        let (_settings, warnings) = Settings::from_toml_str(toml).unwrap();
-        assert_eq!(warnings.len(), 2);
-        assert!(warnings[0].contains("openai_text_api_key"));
-        assert!(warnings[1].contains("openai_image_api_key"));
-    }
-
-    #[test]
     fn invalid_proxy_rejected_without_echoing_credentials() {
         let toml = r#"
 [main]

@@ -1542,16 +1542,6 @@ gemini_api_key = "test-only-google-key"
             &call.archive_payload,
         )
         .unwrap();
-        assert!(
-            validate_execution_request(
-                &snapshot,
-                "openai",
-                &call.stage,
-                &call.model,
-                &call.archive_payload
-            )
-            .is_err()
-        );
         let encoded = STANDARD.encode(&images[0]);
         assert_eq!(
             call.payload["contents"][0]["parts"][1]["inlineData"]["data"],

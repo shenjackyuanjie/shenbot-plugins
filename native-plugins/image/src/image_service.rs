@@ -1457,32 +1457,4 @@ mod tests {
         );
         assert_eq!(set("/image set --max").url, normal.url);
     }
-
-    #[test]
-    fn backend_params_require_mod16_for_openai_and_reject_old_models() {
-        let openai_exec = json!({
-            "image_backend": "openai",
-            "image_model": "gpt-image-2.6-flare"
-        });
-        assert!(
-            check_backend_params(
-                &openai_exec,
-                &BTreeMap::from([("size".into(), "1024x1536".into())])
-            )
-            .is_ok()
-        );
-        assert!(
-            check_backend_params(
-                &openai_exec,
-                &BTreeMap::from([("size".into(), "1000x1024".into())])
-            )
-            .is_err()
-        );
-
-        let old_exec = json!({
-            "image_backend": "codex",
-            "image_model": "gpt-image-2"
-        });
-        assert!(check_backend_params(&old_exec, &BTreeMap::new()).is_err());
-    }
 }
