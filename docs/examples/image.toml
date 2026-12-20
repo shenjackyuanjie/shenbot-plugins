@@ -11,6 +11,7 @@ openai_text_api_key = ""
 # /image gpt：codex 复用 DSH 登录；openai 使用独立图片 Key。
 image_backend = "codex"
 dsh_home = ""
+# 仅影响 /image gpt 的订阅账号，与 codex.toml 的 /codex check 独立；留空跟随 DSH 当前账号（activeId）。
 dsh_account_email = ""
 openai_image_api_key = ""
 openai_proxy = ""

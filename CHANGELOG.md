@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-20 明确绘图订阅账号与额度查询账号独立配置
+
+- `/image gpt` 的 Codex 订阅账号由 `image.toml` 的 `dsh_account_email` 独立决定：留空跟随 DSH `activeId`，填写后只固定绘图账号；`/codex check` 与自动提醒继续由 `codex.toml` 的同名字段独立控制。补充[绘图说明](docs/codex-image.md)和[配置示例](docs/examples/image.toml)。
+
 ## 2026-12-17 `image-ext` 0.3.0 全局生图开关
 
 - 宿主管理员可用 `/image off` 和 `/image on` 同时控制所有白名单群的 GPT 与 Gemini 生图，`/image` 显示状态。关闭时取消排队，不自动恢复；在途生成仍会回图。关闭状态跨热重载和重启保留。

@@ -9,6 +9,15 @@
 `/image gpt` 由管理员用 `image_backend` 选择 Codex 订阅或 OpenAI 图片 API。`text_backend` 单独选择 DeepSeek 或 OpenAI；`direct` 只跳过润色和后审，不跳过前审及确认。
 `/codex check` 和自动提醒由 `codex-ext` 提供，绘图进程不查询额度。配置重载只影响新任务的后端选择。
 
+### 订阅账号与额度查询相互独立
+
+`/image gpt` 的 Codex 订阅账号只由绘图配置（`config/image.toml`）的 `dsh_home` 和 `dsh_account_email` 决定，与 `config/codex.toml` 的 `/codex check` 和自动提醒互不影响：
+
+- `dsh_account_email = ""`：每次确认或重试生图时读取 DSH `.credentials.yaml` 的 `activeId`，跟随 DSH 当前选中的账号。
+- `dsh_account_email = "user@example.com"`：只固定绘图订阅账号到该邮箱对应的唯一账号，不跟随 `activeId`，也不改变 `/codex check` 的查询对象。
+
+两个插件分别按各自的邮箱配置匹配凭据；命中多个、找不到或登录过期都会报错，不回退到其他账号。若绘图清单迁移时仍复用 `config/codex.toml`，两边会共用同一文件；分别设置账号前请拆成独立配置。修改后热重载对应插件；绘图跟随 `activeId` 后，在 DSH 中切换账号无需再次重载，下一张确认或重试的图即按新账号读取登录态。
+
 ## Gemini / Nano Banana
 
 `/image nano` 和 `/image gemini` 等价，使用 [Google Gemini 原生图片接口](https://ai.google.dev/gemini-api/docs/generate-content/image-generation)，不读取 DSH 登录，不走 OpenAI 或 Antigravity 订阅。`image_backend` **只管 `/image gpt`**；Gemini 无需修改该值。

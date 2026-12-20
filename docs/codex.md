@@ -15,7 +15,7 @@
 
 私聊、其他群、Bot 自己的消息不响应查询或帮助。白名单群内的成员均可使用，不额外要求 Bot 管理员。
 
-`/codex check` 始终查询所选用 DSH 账号的 Codex 订阅额度与重置时间（默认跟随 DSH 当前账号，可配置固定账号），与生图/文本后端的选择无关。
+`/codex check` 始终查询所选用 DSH 账号的 Codex 订阅额度与重置时间（默认跟随 DSH 当前账号，可配置固定账号），与生图/文本后端的选择无关。查询账号只由本插件配置（`config/codex.toml`）的 `dsh_account_email` 决定；`config/image.toml` 中的同名字段只控制 `/image gpt` 的订阅账号，不影响本命令和自动提醒。
 OpenAI API 的计费是另一条链路：费用和账单在 OpenAI 控制台核对，插件不查询 API 余额，
 也不会把订阅额度当成 API 余额展示。
 
