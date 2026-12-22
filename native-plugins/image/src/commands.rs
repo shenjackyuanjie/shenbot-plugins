@@ -8,7 +8,7 @@ use crate::image_service::{IMAGE_BACKGROUNDS, IMAGE_QUALITIES};
 pub const COMMAND: &str = "/image";
 
 pub const IMAGE_HELP: &str = "生图速查\n\
-/image gpt [--max] <描述>：审核润色后等待确认；引用图片可改图。\n\
+/image gpt [--max] <描述>：审核润色后等待确认；同条附图或引用图片可改图。\n\
 /image nano [--max] <描述>：Gemini（别名 gemini），--max = 4K + 高思考。\n\
 --res 8K：单独指定 8K，耗时和费用更高；可叠加 --max。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
@@ -21,14 +21,14 @@ Flare：最快日常生图；Sunburst：能力最强，侧重精细编辑。\n\
 pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 【生成与确认】\n\
 /image gpt <描述> [参数]：前审 → 润色 → 后审 → 预览，确认后生成。\n\
-/image nano <描述>：Gemini API，别名 gemini，支持引用改图。\n\
+/image nano <描述>：Gemini API，别名 gemini，也支持参考图改图。\n\
 /image gpt|nano|gemini direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
-引用带图片的消息就能改图，最多 5 张；请确保引用的消息里有图片。\n\
+在命令消息里附图或引用带图消息即可改图，合计最多 5 张。\n\
 /image confirm|cancel|status [编号]：确认、取消或查看任务（只有一个待确认任务时可省略编号）。\n\
 草稿 10 分钟内有效，按预览中的后端和参数生成。\n\
 【确认前调整】\n\
 /image set [编号] <参数>：在确认前修改指定参数。\n\
-/image attach [编号]：引用图片追加参考图并重新审核。\n\
+/image attach [编号]：同条附图或引用图片，追加参考图并重新审核。\n\
 【Gemini 参数】\n\
 --max：4K + 高思考；--res 8K（或 --res8k）仅 Nano Banana 3，可与 --max 叠加。\n\
 --res auto/1K/2K/4K/8K；--thinking auto/minimal/medium/high。不同模型支持的档位不同。\n\

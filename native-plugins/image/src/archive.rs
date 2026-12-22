@@ -21,6 +21,31 @@ const SCHEMA_V6_SQL: &str = include_str!("../schema_v6.sql");
 /// (bot_account, room_id, sender_id_or_none_for_admin_delegate)
 pub type Scope = (i64, i64, Option<i64>);
 
+#[derive(Default)]
+pub(crate) struct ReferenceImages<'a> {
+    pub(crate) images: Vec<Vec<u8>>,
+    sources: Vec<ReferenceSource<'a>>,
+}
+
+struct ReferenceSource<'a> {
+    message_id: &'a str,
+    offset: i32,
+    count: i32,
+}
+
+impl<'a> ReferenceImages<'a> {
+    pub(crate) fn extend(&mut self, message_id: &'a str, images: Vec<Vec<u8>>) {
+        if !message_id.trim().is_empty() && !images.is_empty() {
+            self.sources.push(ReferenceSource {
+                message_id,
+                offset: self.images.len() as i32,
+                count: images.len() as i32,
+            });
+        }
+        self.images.extend(images);
+    }
+}
+
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub struct ArchiveError(pub String);
@@ -1167,7 +1192,7 @@ impl Archive {
         &self,
         account: i64,
         room_id: i64,
-        reply_id: &str,
+        message_id: &str,
         image_count: usize,
     ) -> Result<Option<Vec<Vec<u8>>>, ArchiveError> {
         let client = self.connect().await?;
@@ -1182,7 +1207,7 @@ impl Archive {
                      WHERE r.account=$1 AND r.room_id=$2 AND r.reply_message_id=$3 AND r.image_count=$4 \
                      ORDER BY j.position",
                 ),
-                &[&account, &room_id, &reply_id, &(image_count as i32)],
+                &[&account, &room_id, &message_id, &(image_count as i32)],
             )
             .await
             .map_err(Self::db_err)?;
@@ -1192,16 +1217,15 @@ impl Archive {
         checked_image_data(&rows).map(Some)
     }
 
-    pub async fn initial_references(
+    pub(crate) async fn initial_references(
         &self,
         job_id: Uuid,
-        reply_id: Option<&str>,
-        images: &[Vec<u8>],
+        references: &ReferenceImages<'_>,
     ) -> Result<(), ArchiveError> {
-        if images.is_empty() {
+        if references.images.is_empty() {
             return Ok(());
         }
-        let metas = reference_metas(images)?;
+        let metas = reference_metas(&references.images)?;
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
         let job = tx
@@ -1221,18 +1245,18 @@ impl Archive {
         if job.is_none_or(|row| row.get::<_, &str>("state") != "reviewing") || started.is_some() {
             return Err(ArchiveError::msg("任务已经在审核了，没法再改参考图。"));
         }
-        self.store_references(&tx, job_id, reply_id, 0, images, &metas)
+        self.store_references(&tx, job_id, 0, references, &metas)
             .await?;
         tx.commit().await.map_err(Self::db_err)
     }
 
-    pub async fn append_references(
+    pub(crate) async fn append_references(
         &self,
         job_id: Uuid,
         owner: Scope,
-        reply_id: Option<&str>,
-        images: &[Vec<u8>],
+        references: &ReferenceImages<'_>,
     ) -> Result<usize, ArchiveError> {
+        let images = &references.images;
         if images.is_empty() {
             return Err(ArchiveError::msg("没有需要追加的参考图。"));
         }
@@ -1277,7 +1301,7 @@ impl Archive {
             )));
         }
 
-        self.store_references(&tx, job_id, reply_id, last + 1, images, &metas)
+        self.store_references(&tx, job_id, last + 1, references, &metas)
             .await?;
         tx.execute(
             &self.sql(
@@ -1303,13 +1327,12 @@ impl Archive {
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         job_id: Uuid,
-        reply_id: Option<&str>,
         first: i32,
-        images: &[Vec<u8>],
+        references: &ReferenceImages<'_>,
         metas: &[ImageMeta],
     ) -> Result<(), ArchiveError> {
         for (offset, (digest, media_type, width, height)) in metas.iter().enumerate() {
-            let data = images[offset].as_slice();
+            let data = references.images[offset].as_slice();
             let bytes_len = data.len() as i32;
             let pos = first + offset as i32;
             tx.execute(
@@ -1338,7 +1361,7 @@ impl Archive {
             }
         }
 
-        if let Some(reply_id) = reply_id {
+        for source in &references.sources {
             // 一条来源只登记第一批完整参考图；并发请求不能拼出一批混合图。
             tx.execute(
                 &self.sql(
@@ -1346,7 +1369,7 @@ impl Archive {
                      SELECT account,room_id,$2,id,$3,$4 FROM {schema}.jobs WHERE id=$1 \
                      ON CONFLICT(account,room_id,reply_message_id) DO NOTHING",
                 ),
-                &[&job_id, &reply_id, &first, &(images.len() as i32)],
+                &[&job_id, &source.message_id, &(first + source.offset), &source.count],
             )
             .await
             .map_err(Self::db_err)?;
@@ -1432,7 +1455,7 @@ fn reference_metas(images: &[Vec<u8>]) -> Result<Vec<ImageMeta>, ArchiveError> {
         || images.iter().any(|data| data.len() > MAX_REPLY_IMAGE_BYTES)
         || images.iter().map(Vec::len).sum::<usize>() > MAX_REFERENCE_TOTAL_BYTES
     {
-        return Err(ArchiveError::msg("引用图片数量或大小超过限制。"));
+        return Err(ArchiveError::msg("参考图数量或大小超过限制。"));
     }
     images.iter().map(|data| image_meta(data, false)).collect()
 }
