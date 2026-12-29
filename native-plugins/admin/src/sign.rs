@@ -7,7 +7,11 @@ use std::{
 use chrono::{Duration, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use ica_ext_sdk::{HostClient, NewMessage, Room, SendMessage};
 use rand::Rng;
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::watch,
+    task::{AbortHandle, JoinSet},
+};
+use tracing::instrument::WithSubscriber;
 
 use crate::state::RuntimeState;
 
@@ -39,7 +43,7 @@ pub fn help_message() -> String {
 struct ScheduledPlan {
     planned_at: NaiveDateTime,
     token: u64,
-    handle: Option<JoinHandle<()>>,
+    handle: Option<AbortHandle>,
 }
 
 impl ScheduledPlan {
@@ -243,7 +247,7 @@ impl SignState {
         }
     }
 
-    pub fn attach_plan_handle(&mut self, room_id: i64, token: u64, handle: JoinHandle<()>) {
+    fn attach_plan_handle(&mut self, room_id: i64, token: u64, handle: AbortHandle) {
         if let Some(plan) = self.sign_plan.get_mut(&room_id)
             && plan.token == token
         {
@@ -322,6 +326,8 @@ pub fn can_handle_message(state: &RuntimeState, msg: &NewMessage) -> bool {
 pub struct SignService {
     state: Arc<Mutex<SignState>>,
     shutdown_tx: watch::Sender<bool>,
+    // 预约触发后会从 sign_plan 移除；仍需跟踪它直到宿主回执和回复结束。
+    tasks: Arc<Mutex<JoinSet<()>>>,
 }
 
 impl Default for SignService {
@@ -336,17 +342,32 @@ impl SignService {
         Self {
             state: Arc::new(Mutex::new(SignState::new(Local::now().naive_local()))),
             shutdown_tx,
+            tasks: Arc::new(Mutex::new(JoinSet::new())),
         }
     }
 
+    pub(crate) fn is_stopped(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
     pub fn shutdown(&self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
+        self.tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .abort_all();
         let cancelled = self
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .cancel_all_plans();
         tracing::info!(cancelled, "已取消所有待执行签到定时任务");
+    }
+
+    pub(crate) async fn shutdown_and_wait(&self) {
+        self.shutdown();
+        let mut tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        while tasks.join_next().await.is_some() {}
     }
 
     pub async fn handle_message(
@@ -529,6 +550,9 @@ impl SignService {
         let now = Local::now().naive_local();
         let decision = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if *self.shutdown_tx.borrow() {
+                return;
+            }
             guard.reserve_want(room_id, now, user_time)
         };
 
@@ -559,38 +583,52 @@ impl SignService {
                 let reply_msg = msg.clone();
                 let mut shutdown_rx = self.shutdown_tx.subscribe();
 
-                let handle = tokio::spawn(async move {
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = shutdown_rx.changed() => {
-                            if *shutdown_rx.borrow() {
-                                return;
-                            }
-                        }
-                    }
-
-                    let callback_now = Local::now().naive_local();
-                    let action = {
-                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.claim_scheduled_callback(room_id, token, want_time, callback_now)
-                    };
-                    if action != CallbackAction::ExecuteSign {
+                {
+                    let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+                    if *shutdown_rx.borrow() {
                         return;
                     }
+                    while tasks.try_join_next().is_some() {}
+                    let handle = tasks.spawn(
+                        async move {
+                            tokio::select! {
+                                _ = tokio::time::sleep(delay) => {}
+                                _ = shutdown_rx.changed() => {
+                                    if *shutdown_rx.borrow() {
+                                        return;
+                                    }
+                                }
+                            }
 
-                    let ok = host_clone.send_room_sign_in(room_id).await.is_ok();
-                    {
-                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.finish_sign(room_id, ok.then_some(callback_now));
-                    }
-                    if ok {
-                        reply(&host_clone, &reply_msg, "已发送当前群的签到请求".into()).await;
-                    } else {
-                        reply(&host_clone, &reply_msg, "签到发送失败，可以重新预约".into()).await;
-                    }
-                });
+                            let callback_now = Local::now().naive_local();
+                            let action = {
+                                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.claim_scheduled_callback(
+                                    room_id,
+                                    token,
+                                    want_time,
+                                    callback_now,
+                                )
+                            };
+                            if action != CallbackAction::ExecuteSign || *shutdown_rx.borrow() {
+                                return;
+                            }
 
-                {
+                            let ok = host_clone.send_room_sign_in(room_id).await.is_ok();
+                            {
+                                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.finish_sign(room_id, ok.then_some(callback_now));
+                            }
+                            if ok {
+                                reply(&host_clone, &reply_msg, "已发送当前群的签到请求".into())
+                                    .await;
+                            } else {
+                                reply(&host_clone, &reply_msg, "签到发送失败，可以重新预约".into())
+                                    .await;
+                            }
+                        }
+                        .with_current_subscriber(),
+                    );
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     guard.attach_plan_handle(room_id, token, handle);
                 }

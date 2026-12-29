@@ -14,6 +14,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ica_ext_sdk::{ConnectionState, HostClient, Image, Room, SdkError, SendMessage};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 use crate::ask::AskStore;
@@ -224,7 +225,7 @@ impl SendJob {
             state.payload = None;
             let outcome = JobOutcome::failed(status, code, detail);
             state.outcome = Some(outcome.clone());
-            let _ = self.done_tx.send(Some(outcome.clone()));
+            self.done_tx.send_replace(Some(outcome.clone()));
             return Some(outcome);
         }
         None
@@ -237,7 +238,7 @@ impl SendJob {
         }
         state.payload = None;
         state.outcome = Some(outcome.clone());
-        let _ = self.done_tx.send(Some(outcome));
+        self.done_tx.send_replace(Some(outcome));
     }
 
     fn mark_images_released(&self) -> usize {
@@ -344,9 +345,12 @@ impl SendQueue {
             inner.queued_image_bytes = 0;
         }
         let queue = self.clone();
-        tokio::spawn(async move {
-            queue.worker_loop(runtime, config, asks).await;
-        })
+        tokio::spawn(
+            async move {
+                queue.worker_loop(runtime, config, asks).await;
+            }
+            .with_current_subscriber(),
+        )
     }
 
     pub fn enqueue(&self, job: Arc<SendJob>) -> Result<(), EnqueueError> {
@@ -436,8 +440,8 @@ impl SendQueue {
             let notified = self.work_notify.notified();
             match self.pop_or_check_done() {
                 PopResult::Job(job) => {
-                    self.run_job(&job, &runtime, &config, &asks).await;
-                    self.release_job_images(&job);
+                    let active = ActiveJob { queue: &self, job };
+                    self.run_job(&active.job, &runtime, &config, &asks).await;
                 }
                 PopResult::Stopped => return,
                 PopResult::Empty => {
@@ -485,7 +489,7 @@ impl SendQueue {
             return;
         }
 
-        let (send_msg, _temp_guard) = match build_sdk_message(&payload).await {
+        let (send_msg, _temp_guard) = match build_sdk_message(payload).await {
             Ok(built) => built,
             Err(err) => {
                 tracing::warn!(
@@ -507,6 +511,9 @@ impl SendQueue {
         let mut outcome = JobOutcome::failed(500, "send_failed", "send failed");
 
         for attempt in 1..=attempts {
+            if !self.is_accepting() {
+                break;
+            }
             let result =
                 tokio::time::timeout(send_timeout, sender.send_message(send_msg.clone())).await;
             match result {
@@ -535,6 +542,7 @@ impl SendQueue {
                         "noticer：发送消息失败"
                     );
                     outcome = JobOutcome::failed(500, "send_failed", format!("send failed: {err}"));
+                    let stopped = self.stop_notify.notified();
                     if attempt < attempts && self.is_accepting() && !retry_delay.is_zero() {
                         tracing::warn!(
                             request_id = %job.request_id,
@@ -546,7 +554,7 @@ impl SendQueue {
                         );
                         tokio::select! {
                             _ = tokio::time::sleep(retry_delay) => {}
-                            _ = self.stop_notify.notified() => break,
+                            _ = stopped => break,
                         }
                     }
                 }
@@ -581,6 +589,23 @@ impl SendQueue {
     }
 }
 
+/// 强制退场时也唤醒等待中的 HTTP 请求，发送是否已发生不能推断。
+struct ActiveJob<'a> {
+    queue: &'a SendQueue,
+    job: Arc<SendJob>,
+}
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        self.job.finish(JobOutcome::failed(
+            504,
+            "outcome_unknown",
+            "send interrupted; outcome unknown",
+        ));
+        self.queue.release_job_images(&self.job);
+    }
+}
+
 enum PopResult {
     Job(Arc<SendJob>),
     Empty,
@@ -599,9 +624,15 @@ impl Drop for TempFilesGuard {
     }
 }
 
-async fn build_sdk_message(
-    payload: &SendPayload,
-) -> std::io::Result<(SendMessage, TempFilesGuard)> {
+async fn build_sdk_message(payload: SendPayload) -> std::io::Result<(SendMessage, TempFilesGuard)> {
+    if payload.images.is_empty() {
+        return prepare_message(&payload);
+    }
+    // 写入与清理守卫同属一个阻塞任务；即使等待方被取消也能清理部分写入。
+    tokio::task::spawn_blocking(move || prepare_message(&payload)).await?
+}
+
+fn prepare_message(payload: &SendPayload) -> std::io::Result<(SendMessage, TempFilesGuard)> {
     let selected: &[ImagePayload] = if payload.as_sticker && !payload.images.is_empty() {
         &payload.images[..1]
     } else {
@@ -610,17 +641,14 @@ async fn build_sdk_message(
     let total_bytes: usize = selected.iter().map(|img| img.data.len()).sum();
     let use_temp_files = total_bytes > INLINE_IMAGE_BYTES_THRESHOLD;
 
-    let mut temp_paths = Vec::new();
+    let mut temp = TempFilesGuard { paths: Vec::new() };
     let mut sdk_images = Vec::with_capacity(selected.len());
     for (idx, img) in selected.iter().enumerate() {
         if use_temp_files {
             let path = std::env::temp_dir()
                 .join(format!("noticer-img-{}-{idx}.bin", Uuid::new_v4().simple()));
-            if let Err(err) = tokio::fs::write(&path, img.data.as_ref()).await {
-                let _cleanup = TempFilesGuard { paths: temp_paths };
-                return Err(err);
-            }
-            temp_paths.push(path.clone());
+            temp.paths.push(path.clone());
+            std::fs::write(&path, img.data.as_ref())?;
             sdk_images.push(Image {
                 path: Some(path),
                 base64: None,
@@ -648,5 +676,5 @@ async fn build_sdk_message(
         images: sdk_images,
     };
 
-    Ok((message, TempFilesGuard { paths: temp_paths }))
+    Ok((message, temp))
 }

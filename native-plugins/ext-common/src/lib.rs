@@ -10,7 +10,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ica_ext_sdk::{HostClient, LogLevel};
+use ica_ext_sdk::{HostClient, LogLevel, PluginHandler};
+use tracing::instrument::WithSubscriber;
 use tracing::{
     Event, Level, Subscriber,
     field::{Field, Visit},
@@ -168,6 +169,55 @@ pub fn init_host_logging_with_default(default_filter: &str) -> HostLogLayer {
         .with(layer.clone())
         .try_init();
     layer
+}
+
+/// 为一次挂载创建专用过滤器与日志目标，供工厂通过 `with_default` 临时使用。
+pub fn shared_dispatch(layer: HostLogLayer) -> tracing::Dispatch {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing::Dispatch::new(tracing_subscriber::registry().with(filter).with(layer))
+}
+
+struct SharedHandler<H> {
+    inner: H,
+    dispatch: tracing::Dispatch,
+}
+
+/// 每次轮询回调时恢复此实例的订阅器，允许同名新旧实例在同一线程交错运行。
+pub fn shared_handler(handler: impl PluginHandler, layer: HostLogLayer) -> Arc<dyn PluginHandler> {
+    Arc::new(SharedHandler {
+        inner: handler,
+        dispatch: shared_dispatch(layer),
+    })
+}
+
+macro_rules! forward_callbacks {
+    ($($name:ident($payload:ty)),+ $(,)?) => {
+        #[ica_ext_sdk::async_trait]
+        impl<H: PluginHandler> PluginHandler for SharedHandler<H> {
+            fn startup_error(&self) -> Option<String> {
+                tracing::dispatcher::with_default(&self.dispatch, || self.inner.startup_error())
+            }
+            $(async fn $name(&self, host: HostClient, payload: $payload) {
+                self.inner.$name(host, payload)
+                    .with_subscriber(self.dispatch.clone())
+                    .await;
+            })+
+        }
+    };
+}
+
+forward_callbacks! {
+    on_ready(ica_ext_sdk::HelloAck),
+    on_message(ica_ext_sdk::NewMessage),
+    on_shared_command(ica_ext_sdk::SharedCommand),
+    on_shared_system(ica_ext_sdk::NewMessage),
+    on_message_candidate(ica_ext_sdk::MessageCandidate),
+    on_connection_state(ica_ext_sdk::ConnectionState),
+    on_rooms_updated(Vec<ica_ext_sdk::Room>),
+    on_join_request(ica_ext_sdk::JoinRequest),
+    on_delete_message(ica_ext_sdk::DeleteMessage),
+    on_message_updated(ica_ext_sdk::MessageUpdated),
+    on_shutdown(ica_ext_sdk::Shutdown),
 }
 
 #[cfg(test)]

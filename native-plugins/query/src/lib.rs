@@ -3,3 +3,6 @@
 pub mod config;
 pub mod hm_market;
 pub mod sr_info;
+
+mod plugin;
+pub use plugin::build_plugin;

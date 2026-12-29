@@ -6,3 +6,6 @@ pub mod image_service;
 pub mod providers;
 pub mod review;
 pub mod transport;
+
+mod plugin;
+pub use plugin::build_plugin;

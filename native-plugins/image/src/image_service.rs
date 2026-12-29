@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -11,7 +11,7 @@ use chrono::FixedOffset;
 use ica_ext_sdk::{HostClient, Image as ExtImage, MessageFile, NewMessage, SendMessage};
 use reqwest::Client;
 use serde_json::{Map, Value};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::{
@@ -92,7 +92,8 @@ pub struct SlotGuard {
 impl SlotGuard {
     /// 在领取确认前最后检查一次，避免等待数据库时关闭开关却继续扣费。
     async fn check_enabled(&self) -> Result<(), ImageError> {
-        if self.slots.inner.lock().await.epoch != self.epoch || !self.slots.enabled() {
+        let guard = self.slots.lock();
+        if guard.closed || guard.epoch != self.epoch || !self.slots.enabled() {
             return Err(ImageError::msg(DISABLED_MESSAGE));
         }
         Ok(())
@@ -101,16 +102,24 @@ impl SlotGuard {
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        let slots = self.slots.clone();
-        tokio::spawn(async move {
-            let mut guard = slots.inner.lock().await;
-            guard.running = guard.running.saturating_sub(1);
-            slots.notify.notify_waiters();
-        });
+        self.slots.lock().running -= 1;
+        self.slots.notify.notify_waiters();
+    }
+}
+
+// 等待中的回调也可能被宿主取消，不能永久占用排队名额。
+struct Waiting<'a>(&'a GenerationSlots);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.lock().waiting -= 1;
     }
 }
 
 impl GenerationSlots {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SlotsInner> {
+        self.inner.lock().unwrap_or_else(|err| err.into_inner())
+    }
     pub fn new(concurrency: usize, max_waiting: usize, config_path: &std::path::Path) -> Arc<Self> {
         let mut marker = config_path.as_os_str().to_owned();
         marker.push(".image-off");
@@ -129,7 +138,7 @@ impl GenerationSlots {
     }
 
     pub async fn set_enabled(&self, enabled: bool) -> Result<(), ImageError> {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.lock();
         if guard.closed {
             return Err(ImageError::msg("插件正在退出，未修改生图开关。"));
         }
@@ -161,46 +170,43 @@ impl GenerationSlots {
     }
 
     pub async fn snapshot(&self) -> (usize, usize, u64) {
-        let guard = self.inner.lock().await;
+        let guard = self.lock();
         (guard.running, guard.waiting, guard.epoch)
     }
 
     pub async fn acquire(self: &Arc<Self>, epoch: u64) -> SlotAcquire {
-        let mut guard = self.inner.lock().await;
-        if guard.closed {
-            return SlotAcquire::Closed;
+        let mut waiting = None;
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut guard = self.lock();
+                if guard.closed {
+                    return SlotAcquire::Closed;
+                }
+                if guard.epoch != epoch || !self.enabled() {
+                    return SlotAcquire::Disabled;
+                }
+                if guard.running < self.concurrency {
+                    guard.running += 1;
+                    return SlotAcquire::Acquired(SlotGuard {
+                        slots: self.clone(),
+                        epoch,
+                    });
+                }
+                if waiting.is_none() {
+                    if guard.waiting >= self.max_waiting {
+                        return SlotAcquire::QueueFull;
+                    }
+                    guard.waiting += 1;
+                    waiting = Some(Waiting(self));
+                }
+            }
+            notified.await;
         }
-        if guard.epoch != epoch || !self.enabled() {
-            return SlotAcquire::Disabled;
-        }
-        if guard.running >= self.concurrency {
-            if guard.waiting >= self.max_waiting {
-                return SlotAcquire::QueueFull;
-            }
-            guard.waiting += 1;
-            while guard.running >= self.concurrency && !guard.closed && guard.epoch == epoch {
-                let notified = self.notify.notified();
-                drop(guard);
-                notified.await;
-                guard = self.inner.lock().await;
-            }
-            guard.waiting -= 1;
-            if guard.closed {
-                return SlotAcquire::Closed;
-            }
-            if guard.epoch != epoch || !self.enabled() {
-                return SlotAcquire::Disabled;
-            }
-        }
-        guard.running += 1;
-        SlotAcquire::Acquired(SlotGuard {
-            slots: self.clone(),
-            epoch,
-        })
     }
 
     pub async fn close(&self) {
-        let mut guard = self.inner.lock().await;
+        let mut guard = self.lock();
         guard.closed = true;
         self.notify.notify_waiters();
     }
@@ -1379,6 +1385,22 @@ async fn send_reply_image(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn shutdown_cancels_queued_and_unclaimed_confirmations() {
+        let config = std::env::temp_dir().join(format!("image-{}.toml", Uuid::new_v4()));
+        let slots = GenerationSlots::new(1, 1, &config);
+        let (_, _, epoch) = slots.snapshot().await;
+        let SlotAcquire::Acquired(active) = slots.acquire(epoch).await else {
+            panic!("initial slot")
+        };
+        let (queued, ()) = tokio::join!(biased; slots.acquire(epoch), slots.close());
+        assert!(matches!(queued, SlotAcquire::Closed));
+        assert!(active.check_enabled().await.is_err());
+        drop(active);
+        let (running, waiting, _) = slots.snapshot().await;
+        assert_eq!((running, waiting), (0, 0));
+    }
 
     #[tokio::test]
     async fn switching_off_invalidates_queued_confirmations_even_after_reopening() {

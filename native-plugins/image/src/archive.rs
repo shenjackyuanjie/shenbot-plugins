@@ -316,6 +316,31 @@ impl fmt::Debug for Archive {
     }
 }
 
+// 客户端与驱动同寿命；被取消的数据库操作也不能留下独立等待网络的连接任务。
+struct DbConnection {
+    client: Client,
+    driver: tokio::task::JoinHandle<()>,
+}
+
+impl std::ops::Deref for DbConnection {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
+impl std::ops::DerefMut for DbConnection {
+    fn deref_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+}
+
+impl Drop for DbConnection {
+    fn drop(&mut self) {
+        self.driver.abort();
+    }
+}
+
 impl Archive {
     pub fn new(
         connection: impl Into<String>,
@@ -340,7 +365,7 @@ impl Archive {
         template.replace("{schema}", &self.quoted_schema)
     }
 
-    async fn connect(&self) -> Result<Client, ArchiveError> {
+    async fn connect(&self) -> Result<DbConnection, ArchiveError> {
         let mut cfg = tokio_postgres::Config::from_str(&self.connection)
             .map_err(|_| ArchiveError::msg("存档数据库操作失败，请稍后重试。"))?;
         cfg.connect_timeout(Duration::from_secs(5));
@@ -348,9 +373,10 @@ impl Archive {
             .connect(NoTls)
             .await
             .map_err(|_| ArchiveError::msg("存档数据库操作失败，请稍后重试。"))?;
-        tokio::spawn(async move {
+        let driver = tokio::spawn(async move {
             let _ = connection.await;
         });
+        let client = DbConnection { client, driver };
         client
             .batch_execute("SET statement_timeout = 10000; SET lock_timeout = 3000;")
             .await

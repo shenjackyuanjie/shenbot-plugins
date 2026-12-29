@@ -91,11 +91,13 @@ impl PluginHandler for AdminHandler {
     }
 
     async fn on_join_request(&self, host: HostClient, request: JoinRequest) {
-        group_door::handle_join_request(&self.state, &host, &request).await;
+        if !self.sign.is_stopped() {
+            group_door::handle_join_request(&self.state, &host, &request).await;
+        }
     }
 
     async fn on_message(&self, host: HostClient, message: NewMessage) {
-        if UPGRADE.handle(&host, &message).await {
+        if self.sign.is_stopped() || UPGRADE.handle(&host, &message).await {
             return;
         }
         group_door::handle_message(&self.state, &host, &message).await;
@@ -109,6 +111,9 @@ impl PluginHandler for AdminHandler {
             grace_ms = shutdown.grace_ms,
             "admin-ext 收到停机信号"
         );
-        self.sign.shutdown();
+        self.sign.shutdown_and_wait().await;
     }
 }
+
+mod plugin;
+pub use plugin::build_plugin;

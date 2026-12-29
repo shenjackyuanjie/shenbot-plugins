@@ -18,3 +18,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 对外声明的 API 版本，出现在 `/status` 与 `/config` 的 `server` 字段。
 pub const API_VERSION: &str = "0.5.0";
+
+mod plugin;
+pub use plugin::build_plugin;
