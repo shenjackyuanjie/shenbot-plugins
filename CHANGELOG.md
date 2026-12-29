@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-30 共享监测适配器
+
+- 增加 `ds-monitor-ext`，在构建时校验指定的外仓源码。共享模式由同一宿主挂载命令和监听器，保留原业务 watch 进程；自动发布和外仓自升级默认不接入。参见 [版本及许可要求](docs/ds-monitor-shared.md)。
+
 ## 2026-12-30 名竞 Rust 插件
 
 - `namer-ext` 支持独立 stdio 和工厂两种入口，本地属性、队伍、base、评分/战斗、队友评、CQP、DIY 及结构化存档由 Rust 适配。保留原 JS、tswn 引擎与 Python 回退路径。见 [命令与配置](docs/namer-commands.md)。
