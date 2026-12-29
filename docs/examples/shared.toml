@@ -1,0 +1,65 @@
+# 与 plugin-host.exe、shen_host.dll 和业务 DLL 放在一起。先配置，再按需启用。
+# 相对库路径基于本文件；args 中相对路径基于 native-plugins 工作目录。
+
+[[plugins]]
+id = "query"
+library = "query.dll"
+args = ["--config-dir","../config"]
+enabled = true
+reload_mode = "overlap"
+drain_timeout_ms = 15000
+allow_self_reload = false
+
+[[plugins]]
+id = "admin"
+library = "admin.dll"
+args = ["--config","../config/group_door.toml"]
+enabled = false
+reload_mode = "serial"
+drain_timeout_ms = 15000
+allow_self_reload = false
+
+[[plugins]]
+id = "codex"
+library = "codex.dll"
+args = ["--config","../config/codex.toml"]
+enabled = false
+reload_mode = "overlap"
+drain_timeout_ms = 300000
+allow_self_reload = false
+
+[[plugins]]
+id = "image"
+library = "image.dll"
+args = ["--config","../config/image.toml"]
+enabled = false
+reload_mode = "serial"
+drain_timeout_ms = 300000
+allow_self_reload = false
+
+[[plugins]]
+id = "noticer"
+library = "noticer.dll"
+args = ["--config","../config/noticer.toml"]
+enabled = false
+reload_mode = "serial"
+drain_timeout_ms = 30000
+allow_self_reload = false
+
+[[plugins]]
+id = "namer"
+library = "namer.dll"
+args = ["--config","../config/namer.toml","--support-dir","../plugins/namerena_support"]
+enabled = false
+reload_mode = "serial"
+drain_timeout_ms = 60000
+allow_self_reload = false
+
+[[plugins]]
+id = "ds_monitor"
+library = "ds_monitor.dll"
+args = ["serve-ica","--monitor-dir","monitor-sandbox","--worker-binary","target/release/ds-monitor.exe","--config","config.toml","--start-paused","--no-analyze"]
+enabled = false
+reload_mode = "serial"
+drain_timeout_ms = 120000
+allow_self_reload = false

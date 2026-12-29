@@ -1,0 +1,20 @@
+[package]
+name = "namer-plugin"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "shen_namer"
+crate-type = ["dylib"]
+test = false
+doctest = false
+
+[dependencies]
+engine = { package = "shen-engine", path = "../../engine" }
+namer-ext = { path = "../../namer" }
+anyhow = { workspace = true }
+
+[lints.rust]
+unsafe_code = "deny"

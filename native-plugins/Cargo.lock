@@ -29,6 +29,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "admin-plugin"
+version = "0.1.0"
+dependencies = [
+ "admin-ext",
+ "anyhow",
+ "shen-engine",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -386,6 +395,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codex-ext",
+ "shen-engine",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -529,6 +547,15 @@ dependencies = [
  "tokio",
  "toml",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "ds-monitor-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds-monitor-ext",
+ "shen-engine",
 ]
 
 [[package]]
@@ -1090,6 +1117,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image-ext",
+ "shen-engine",
+]
+
+[[package]]
 name = "image-webp"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1363,6 +1399,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "namer-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "namer-ext",
+ "shen-engine",
+]
+
+[[package]]
 name = "native-tls"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1403,6 +1448,15 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "noticer-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "noticer-ext",
+ "shen-engine",
 ]
 
 [[package]]
@@ -1557,6 +1611,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plugin-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "futures-util",
+ "ica-ext-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shen-engine",
+ "tokio",
+ "toml",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1654,6 +1727,15 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "query-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "query-ext",
+ "shen-engine",
 ]
 
 [[package]]
@@ -2176,6 +2258,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
+]
+
+[[package]]
+name = "shen-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ext-common",
+ "ica-ext-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "shen-launcher"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

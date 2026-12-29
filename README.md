@@ -1,13 +1,13 @@
 # shenbot 插件市场
 
-本仓库存放 [shenbot](https://github.com/shenjackyuanjie/icalingua-bridge-bot) 的 Python 插件。
+本仓库存放 [shenbot](https://github.com/shenjackyuanjie/icalingua-bridge-bot) 的 Python 和 Rust 插件。Windows 共享宿主部署、升级和回退见 [迁移说明](docs/shared-host.md)。
 
 - [ica_typing.py](ica_typing.py)：ICA/Tailchat 消息、客户端和 hook 的类型声明。
 - [shenbot_api.py](shenbot_api.py)：Rust 内置模块 `shenbot_api` 的类型声明兼测试占位实现。
 - `plugins/*.py`：Bot 会发现并加载的 Python 插件（当前保留 `base.py`、`status.py`、`bmcl.py`、`hyp_vote.py`、`namerena.py`、`score.py`）。
 - `plugins/*.py_disable`：明确停用的插件源码；不会被 Bot 扫描。
 - `plugins/<name>/`：插件共用的辅助包或资源，不作为独立插件加载。
-- `native-plugins/`：基于 `ica-ext-sdk` 的 Rust 原生外部进程插件 Cargo workspace（含公共日志层 `ext-common` 与 5 个原生二进制：`image-ext`、`codex-ext`、`noticer-ext`、`admin-ext`、`query-ext`）。
+- `native-plugins/`：基于 `ica-ext-sdk` 的 Rust 原生外部进程插件 Cargo workspace（包含共享宿主、六个原生业务包与可选 DS Monitor 适配器，独立 stdio 仍可用）。
 
 ## shenbot 0.9.6 / Socket.IO + oicq API 2.0.6
 

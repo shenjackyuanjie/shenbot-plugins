@@ -1,0 +1,22 @@
+[package]
+name = "shen-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "dylib"]
+
+[dependencies]
+ica-ext-sdk = { workspace = true }
+ext-common = { path = "../ext-common" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+# 在 Windows 上把七个处理器挂到一个 Plugin Host
+
+适用范围：Windows 10+、Rust MSVC、可信的同工具链插件及 Socket.IO + oicq Bridge。使用同一功能分支的 `ica-bot` 和 `ica-plugin`，两仓库并排。无需改电脑的全局 PATH，不要单独复制旧程序目录的 DLL。
+
+## 构建与验证
+
+在 `native-plugins` 执行，使用 PowerShell 7。默认构建 Admin、Query、Noticer、Codex、Image、Namer 六个业务 DLL；若需要 DS Monitor，明确提供经过校验的外部源码。`-Offline` 要求依赖已缓存。
+
+```powershell
+pwsh -NoProfile -File ./build-shared.ps1
+# 或额外构建第七个 DLL，不会自动升级监测 worker：
+pwsh -NoProfile -File ./build-shared.ps1 -MonitorSource $sourceRoot
+python -X utf8 -B tests/shared_stdio.py --dist target/dist --all
+```
+
+离线验证使用独立临时配置和模拟回执。检查同进程握手、同一请求编号空间、反序回执、系统消息、独立管理、端口重绑、监测单写锁、被损坏的产物和正常退出。不发到真实账号，不启动真实监测工作。若启用了监测构建，务必阅读 [版本约束和 GPL 许可](ds-monitor-shared.md)。
+
+## 迁移
+
+1. 检查 `native-plugins/target/dist/shared.toml`（首次构建自动复制 [模板](examples/shared.toml)，后续不覆盖）。模板只启用 Query，各项按需设 `enabled = true`。插件参数相对 `native-plugins`，配置和数据库凭据仅放本机。`ds_monitor` 未提供外部源码时保持禁用。
+2. 先停止旧 Bot 或退出全部准备迁移的独立插件，并把原分散的 `*.plugins.toml` 移出扫描目录，**禁用项也占用 ID**。保持 `plugins/namerena_support`；若不再使用 Python 名竞可把旧入口移出扫描目录。同一个宿主中，插件 ID `namer` 已由共享声明占用，不会再启用同 ID 的 Python 实例。
+3. 将 [shared.plugins.toml](examples/shared.plugins.toml) 复制到 `plugins`。主配置启用 `enable_ext = true`，`[py].plugin_path` 指向该目录。根 ID 是 `shared`；`shared_ids` 与 `[[plugins]]` 的所有 ID 必须完全相符，包含停用项。生产配置无需进入 Git。
+4. 启动新版 Bot，用 `/bot-ls` 检查每项的状态。管理员可用 `/bot-reload-<client-id> query` 独立重载，或用 `enable`、`disable` 管理。修改子项参数、初始启用集合后重载 `shared` 以重读清单；改动根声明、ID 集合时重启 Bot。管理命令只改变内存状态。
+5. 回退时先排空并停止共享宿主，移出根 unit，恢复原独立声明，必要时恢复 Python 名竞。禁止两套实例同时写相同归档或接收付费任务。
+
+## 更新与退场
+
+- 共享引擎 `shen_engine.dll` 与根 `shen_host.dll` 常驻。`plugin-host.exe` 是静态引导器：被复制到影子目录后，仍从 `--config` 所在目录解析常驻库和工具链标准库。在同一 Cargo 特性闭包下构建共享组；`cargo test` 的静态模式不代替实际 DLL 验收。
+- 只发布业务实现：`pwsh -NoProfile -File ./build-shared.ps1 -Only query`，然后重载 `query`。即使使用 `-Only` 也按相同包集合构建以保持共同依赖一致，仅发布目标 DLL 和摘要侧车。DS Monitor 更新需另给 `-MonitorSource`。公共产物、编译器、共享 SDK 或构建特性改变后，请在新目录整组准备并停机替换。
+- 原有 `<命令> upgrade [git]` 对共享子插件默认关闭，需可信工作区、管理员身份和该子项显式 `allow_self_reload = true`。执行时以 `native-plugins` 为当前工作目录、使用默认文件名和目录布局。根 `allow_self_reload` 与此分开。DS Monitor 不提供自动构建和 `--publish`；需要周期监测时会派生原来的 watch 工作进程，其他引擎也可能临时启动进程。
+- 群管、Noticer、监测只允许串行退场。并行模式先等新实例就绪再换路由；串行失败时用旧映射重新创建实例，不保证持久化副作用回滚。停止接单后排空事件，超时取消后要等任务和关闭钩子确实结束，不能确认时隔离该单元直到宿主重启。回执不明不自动重发。
+- **逻辑卸载，不执行 FreeLibrary**。每个新摘要使用独立 `.loaded` 副本，已加载的相同摘要复用映射。进程内最多保留 128 个不同映射，达到上限时拒绝新映射；排空并重启共享进程后再清理旧影子目录。进程重启不自动迁移内存状态。清单摘要只能识别误混，不是签名或沙箱；所有插件必须可信。
+
+## 业务差异
+
+名竞的属性、加成和基础面板已原生化。战斗和评分保留原 JS 引擎，队友评、CQP、DIY 使用预构建的 tswn-cli，存档兼容原 PostgreSQL 结构。详见 [名竞](namer-commands.md)。此模式不扩展 Tailchat。

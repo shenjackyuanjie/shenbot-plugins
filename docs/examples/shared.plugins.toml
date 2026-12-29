@@ -1,0 +1,10 @@
+# Windows 10+。将本文件复制到 plugins/shared.plugins.toml。
+enabled = true
+binary = '../native-plugins/target/dist/plugin-host.exe'
+working_dir = '../native-plugins'
+args = ['--config', 'target/dist/shared.toml', '--workers', '2']
+shared_ids = ['admin', 'query', 'codex', 'image', 'noticer', 'namer', 'ds_monitor']
+reload_mode = "serial"
+drain_timeout_ms = 330000
+auto_restart = true
+allow_self_reload = false
