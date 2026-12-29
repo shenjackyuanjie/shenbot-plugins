@@ -1,0 +1,17 @@
+# 可沿用 Python 版 namer.toml 的 [main]；示例中的相对路径基于宿主 working_dir。
+[main]
+use_bun = false
+use_tswn_compare = true
+# 运行 JS 和查找随附 tswn-cli 的根目录。请保留旧脚本的 namerena_support。
+support_dir = '../plugins/namerena_support'
+# 也可指定 tswn-cli 可执行文件或仓库、Openbox 资产目录。
+tswn_cli_path = ""
+tswn_assets_path = ""
+
+# 留空仅计算，不连接数据库；填写连接串并启用时严格登记，失败不开始计算。
+# 仅在本机的配置副本填写，切勿把真实连接串写入清单、命令行或提交。
+telemetry = true
+pg_connection = ""
+
+# 每个插件实例的并发上限（1–32）；超限直接提示，不排队。
+max_concurrent = 2

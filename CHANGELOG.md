@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-30 名竞 Rust 插件
+
+- `namer-ext` 支持独立 stdio 和工厂两种入口，本地属性、队伍、base、评分/战斗、队友评、CQP、DIY 及结构化存档由 Rust 适配。保留原 JS、tswn 引擎与 Python 回退路径。见 [命令与配置](docs/namer-commands.md)。
+
 ## 2026-12-30 可复用的原生插件实例
 
 - Admin、Codex、Image、Noticer、Query 增加工厂入口，保留原独立进程模式。日志按实例隔离，强化队列与后台任务退出，Noticer 端口占用和配置错误向管理器报告。

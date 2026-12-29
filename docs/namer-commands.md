@@ -3,6 +3,15 @@
 [namerena.py](../plugins/namerena.py)（`plugin_id = namer`）把 namerena 的名字评估、评分和
 Openbox 的几套命令行工具包成 Bot 命令。本文说明命令、依赖与 `/namer-todiy` 的导出格式。
 
+## Rust 入口（ICA）
+
+新宿主加载 [namer-ext](../native-plugins/namer/)；[旧 Python 插件](../plugins/namerena.py) 和历史工具保留供回退。Rust 入口使用 `namer` ID；不要并行加载两个相同业务。共享模式按 [迁移说明](shared-host.md) 注册，独立运行也可使用 [namer.plugins.toml](examples/namer.plugins.toml)。
+
+- 复用原 `[main]` 与 [配置示例](examples/namer.toml)。`support_dir` 指向 `plugins/namerena_support`；本地属性、队伍和 base 直接在 Rust 计算，评分与战斗仍使用原 Node/Bun 引擎。`tswn-cli` 必须提前构建，运行时不使用 `cargo run`。
+- `max_concurrent` 默认 2；单条最多 128 行非空输入、64 KiB。旧版名称前后空格属于输入。引擎挂起在首次超时后终止本次计算，已提交动作不会自动重试。
+- `telemetry` 且存在连接串时启用 PostgreSQL 严格登记，采用 `NoTls`，沿用原结构和历史写入隔离。启用前先备份、使用隔离库验证升级。无连接串时不进行存档。
+- 本迁移面向 Socket.IO + oicq Bridge。若仍需 Tailchat 的旧脚本，使用独立部署，避免同宿主同 ID 重复加载。
+
 ## 命令前缀与输入约定
 
 - 命令统一用 `/namer` 前缀，子命令用连字符连接（`/namer-todiy`）。下划线写法（`/namer_team`）
