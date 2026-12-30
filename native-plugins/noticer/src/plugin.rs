@@ -287,6 +287,24 @@ struct Handler {
 
 #[async_trait]
 impl PluginHandler for Handler {
+    fn register_services(&self, services: &mut ica_ext_sdk::Services) -> Result<(), &'static str> {
+        let plugin = Arc::downgrade(&self.plugin);
+        services.provide(ext_common::ServiceStatus(Box::new(move || {
+            let Some(plugin) = plugin.upgrade() else {
+                return "已退场".into();
+            };
+            let stats = plugin.queue.stats();
+            let state = if !plugin.config.enabled {
+                "未启用"
+            } else if stats.ready && plugin.runtime.is_client_ready() {
+                "就绪"
+            } else {
+                "未就绪"
+            };
+            format!("{state}，队列 {}/{}", stats.depth, stats.capacity)
+        })))
+    }
+
     fn startup_error(&self) -> Option<String> {
         if let Some(error) = &self.plugin.startup_error {
             return Some(error.clone());

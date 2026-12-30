@@ -20,6 +20,10 @@ use tracing::{
 use tracing_subscriber::{EnvFilter, Layer, layer::Context, prelude::*};
 pub use upgrade::{Upgrade, set_shared_directory};
 
+/// 管理诊断的进程内约定。只输出脱敏统计，不提供配置、令牌、消息或账号。
+/// 每次查询实时采样；实现应短小、不阻塞，不持有活跃实例的强引用。
+pub struct ServiceStatus(pub Box<dyn Fn() -> String + Send + Sync>);
+
 /// 握手完成前默认最多缓存的启动日志条数，超出时丢弃最早条目。
 pub const DEFAULT_BUFFER_CAPACITY: usize = 128;
 
@@ -194,6 +198,10 @@ pub fn shared_handler(handler: impl PluginHandler, layer: HostLogLayer) -> Arc<d
 
 #[ica_ext_sdk::async_trait]
 impl<H: PluginHandler> PluginHandler for SharedHandler<H> {
+    fn register_services(&self, services: &mut ica_ext_sdk::Services) -> Result<(), &'static str> {
+        tracing::dispatcher::with_default(&self.dispatch, || self.inner.register_services(services))
+    }
+
     fn startup_error(&self) -> Option<String> {
         tracing::dispatcher::with_default(&self.dispatch, || self.inner.startup_error())
     }

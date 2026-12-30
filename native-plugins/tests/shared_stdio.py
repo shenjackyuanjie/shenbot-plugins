@@ -237,6 +237,23 @@ class Bot:
         for req_id in reversed(pending):
             self.send(type="response", req_id=req_id, ok=True)
 
+    def services(self, tag, sr_count):
+        key = "services-" + tag
+        self.send(**message(-1, key, "/admin services"))
+        reply = self.expect("send_message")
+        check(reply["room_id"] == -1 and reply["reply_to"] == key, reply)
+        lines = reply["text"].splitlines()
+        if sr_count is None:
+            check(not any(s.startswith("query:") for s in lines), lines)
+        else:
+            check(f"query: SR {sr_count}，HM 0" in lines, lines)
+        queues = [s for s in lines if s.startswith("noticer:")]
+        if "noticer" in self.enabled:
+            check(len(queues) == 1 and "队列 0/" in queues[0], lines)
+        else:
+            check(not queues, lines)
+        self.send(type="response", req_id=reply["req_id"], ok=True)
+
     def parallel(self, tag):
         # 先让 admin 等待历史记录；在此期间 query 和 namer 必须仍能独立回复。
         self.send(**message(-1, tag + "-a", "/bot-history 1"))
@@ -262,7 +279,23 @@ def exercise(bot, dist, tmp):
     bot.handshake()
     check_shared_runtime(bot.child.pid, tmp)
     print("已激活", sorted(PLUGINS))
+    # 真实 DLL/SO 跨库发现，权限不足、非完整路径不能产生回复。
+    denied = message(-1, "denied", "/admin services")
+    denied.update(is_admin=False, sender_id=3)
+    bot.send(**denied)
+    bot.send(**message(-1, "suffix", "/admin services-extra"))
     bot.parallel("initial")
+    bot.services("initial", 1)
+    if "image" in PLUGINS:
+        # 命令经过真实宿主订阅和白名单，但只使用离线帮助，不发起生图或订阅查询。
+        bot.send(**message(-123456, "codex-help", "/codex help"))
+        bot.send(**message(-123456, "image-help", "/image help"))
+        bot.replies(
+            {
+                "codex-help": (-123456, "Codex 帮助"),
+                "image-help": (-123456, "生图完整帮助"),
+            }
+        )
     for key in ("noticer", "ds_monitor", "codex", "image", "namer"):
         if key in PLUGINS:
             bot.command(key, "reload")
@@ -273,12 +306,15 @@ def exercise(bot, dist, tmp):
     bot.send(**message(-1, "system-admin", "/bot-media", "shared_system"))
     bot.replies({"system-admin": (-1, "/bot-media")})
     bot.command("query", "disable")
+    bot.services("disabled", None)
     bot.send(**message(-2, "disabled", "/sr help"))
     bot.command("admin", "reload")
     bot.send(**message(-1, "admin", "/bot-media"))
     bot.send(**message(-3, "namer", "/namer-help"))
     bot.replies({"admin": (-1, "/bot-media"), "namer": (-3, "/namer-peek")})
     bot.command("query", "enable")
+    bot.services("enabled", 0)
+    print("注册命令鉴权、跨插件服务发现、停用摘除和新代统计通过")
     print("系统消息分流、独立启停与串行重载通过")
 
     # 只破坏临时副本。追加字节保持 PE/ELF 可加载，专门检验宿主没有绕过摘要校验。
@@ -295,8 +331,10 @@ def exercise(bot, dist, tmp):
         bot.command("query", "reload", ok=False)
         bot.send(**message(-2, name, "/sr help"))
         bot.replies({name: (-2, "SimpleRockets")})
+        bot.services("failed-" + name, 1)
         shutil.copy(dist / name, path)
         bot.command("query", "reload")
+        bot.services("restored-" + name, 0)
         print(f"{name} 损坏被拒、旧实例继续服务、恢复重载通过")
     bot.parallel("restored")
     check_shared_runtime(bot.child.pid, tmp)

@@ -1,6 +1,9 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -37,7 +40,14 @@ struct Cli {
     hm_config: Option<PathBuf>,
 }
 
+#[derive(Default)]
+struct Counters {
+    sr: AtomicUsize,
+    hm: AtomicUsize,
+}
+
 struct QueryPlugin {
+    counters: Arc<Counters>,
     config: QueryConfig,
     http: Client,
     startup_warnings: Vec<String>,
@@ -47,6 +57,7 @@ struct QueryPlugin {
 impl QueryPlugin {
     fn new(config: QueryConfig, http: Client, startup_warnings: Vec<String>) -> Self {
         Self {
+            counters: Default::default(),
             config,
             http,
             startup_warnings,
@@ -80,6 +91,17 @@ struct Handler {
 
 #[async_trait]
 impl PluginHandler for Handler {
+    fn register_services(&self, services: &mut ica_ext_sdk::Services) -> Result<(), &'static str> {
+        let counters = self.plugin.counters.clone();
+        services.provide(ext_common::ServiceStatus(Box::new(move || {
+            format!(
+                "SR {}，HM {}",
+                counters.sr.load(Ordering::Relaxed),
+                counters.hm.load(Ordering::Relaxed)
+            )
+        })))
+    }
+
     async fn on_ready(&self, host: HostClient, _ack: HelloAck) {
         self.log_layer.attach(host);
         for warning in &self.plugin.startup_warnings {
@@ -99,10 +121,13 @@ impl PluginHandler for Handler {
         // 留在 SDK 托管的回调内；宿主统一排空或在宽限期到期时取消。
         let plugin = &self.plugin;
         let sr = async {
-            if let Some(action) = sr_info::parse_message(&msg)
-                && let Some(reply) =
+            if let Some(action) = sr_info::parse_message(&msg) {
+                plugin.counters.sr.fetch_add(1, Ordering::Relaxed);
+                let Some(reply) =
                     sr_info::execute_action(&plugin.http, &plugin.config.sr_api_url, action).await
-            {
+                else {
+                    return;
+                };
                 if reply.warn {
                     tracing::warn!("{}", reply.text);
                 }
@@ -111,6 +136,7 @@ impl PluginHandler for Handler {
         };
         let hm = async {
             if let Some(action) = hm_market::parse_message(&msg) {
+                plugin.counters.hm.fetch_add(1, Ordering::Relaxed);
                 let replies = hm_market::execute_action(
                     &plugin.http,
                     &plugin.config.hm_api_url,

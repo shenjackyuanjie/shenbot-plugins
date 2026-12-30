@@ -28,7 +28,7 @@ pub fn plugin_manifest() -> PluginManifest {
         name: PLUGIN_NAME.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         subscribe: Subscribe {
-            commands: vec![UPGRADE.command.into()],
+            commands: bridge_query::COMMANDS.commands(),
             all_messages: true,
             system_messages: true,
             join_requests: true,

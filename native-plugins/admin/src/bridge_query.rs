@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use ica_ext_sdk::commands::{Command, CommandRegistry};
 use ica_ext_sdk::{HostClient, MessageFile, NewMessage, SendMessage};
 
 use crate::state::RuntimeState;
@@ -138,15 +139,33 @@ pub fn format_media_response(message: &NewMessage, arguments: &str) -> String {
     format!("回复消息媒体：{summary}\n正文摘要：{content}")
 }
 
-pub fn split_command(content: &str) -> Option<(&str, &str)> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    History,
+    Search,
+    Media,
+    Services,
+}
+
+pub(crate) const COMMANDS: CommandRegistry<Route> = CommandRegistry::new(&[
+    Command::new(HISTORY_COMMAND, Route::History),
+    Command::new(SEARCH_COMMAND, Route::Search),
+    Command::new(MEDIA_COMMAND, Route::Media),
+    Command::new("/admin services", Route::Services),
+]);
+
+fn services(host: &HostClient) -> String {
+    let mut lines = vec!["本进程插件服务".to_owned()];
+    for (id, status) in host.services::<ext_common::ServiceStatus>() {
+        // 查询和格式化均在宿主锁外；一个提供者异常不影响其他结果。
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (status.0)()))
+            .unwrap_or_else(|_| "查询失败".into());
+        lines.push(format!("{id}: {}", preview(&text, 120)));
     }
-    match trimmed.find(char::is_whitespace) {
-        Some(idx) => Some((&trimmed[..idx], trimmed[idx..].trim())),
-        None => Some((trimmed, "")),
+    if lines.len() == 1 {
+        lines.push("没有活动的状态服务".into());
     }
+    lines.join("\n")
 }
 
 pub fn parse_history_limit(arguments: &str) -> Option<usize> {
@@ -178,18 +197,17 @@ pub async fn handle_message(state: &RuntimeState, host: &HostClient, msg: &NewMe
     if msg.is_from_self {
         return;
     }
-    let Some((command, arguments)) = split_command(&msg.content) else {
+    let Some(hit) = COMMANDS.resolve(msg.content.trim_start()) else {
         return;
     };
-    if !matches!(command, HISTORY_COMMAND | SEARCH_COMMAND | MEDIA_COMMAND) {
-        return;
-    }
+    let arguments = hit.rest.trim();
+    let command = hit.name;
     if !state.is_admin(msg.sender_id) {
         return;
     }
 
-    match command {
-        HISTORY_COMMAND => {
+    match hit.action {
+        Route::History => {
             let Some(limit) = parse_history_limit(arguments) else {
                 reply(
                     host,
@@ -216,7 +234,7 @@ pub async fn handle_message(state: &RuntimeState, host: &HostClient, msg: &NewMe
                 }
             }
         }
-        SEARCH_COMMAND => {
+        Route::Search => {
             if !is_valid_search_keyword(arguments) {
                 reply(
                     host,
@@ -242,11 +260,15 @@ pub async fn handle_message(state: &RuntimeState, host: &HostClient, msg: &NewMe
                 }
             }
         }
-        MEDIA_COMMAND => {
+        Route::Media => {
             let text = format_media_response(msg, arguments);
             reply(host, msg, text).await;
         }
-        _ => {}
+        Route::Services => {
+            if msg.is_admin && !msg.is_reply && msg.reply_to.is_none() && arguments.is_empty() {
+                reply(host, msg, services(host)).await;
+            }
+        }
     }
 }
 
@@ -337,9 +359,12 @@ mod tests {
 
     #[test]
     fn command_splitting_and_limit_validation() {
+        let hit = COMMANDS
+            .resolve("  /bot-search  中文  关键词  ".trim_start())
+            .unwrap();
         assert_eq!(
-            split_command("  /bot-search  中文  关键词  "),
-            Some(("/bot-search", "中文  关键词"))
+            (hit.action, hit.rest.trim()),
+            (Route::Search, "中文  关键词")
         );
         assert_eq!(parse_history_limit(""), Some(5));
         assert_eq!(parse_history_limit("20"), Some(20));
