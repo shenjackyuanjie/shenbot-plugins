@@ -22,23 +22,16 @@ pub fn set_shared_directory(path: &Path) -> Result<(), &'static str> {
 pub struct Build {
     package: &'static str,
     workspace: &'static str,
-    shared: bool,
     _lock: File,
 }
 
 impl Build {
-    pub fn prepare(package: &'static str, shared: bool) -> Result<Self, &'static str> {
-        // 独立 Admin 的 working_dir 是插件仓库根，其他入口均在 native-plugins。
-        let workspace = if !shared && package == "admin-ext" {
-            "native-plugins"
-        } else {
-            "."
-        };
+    pub fn prepare(package: &'static str) -> Result<Self, &'static str> {
+        let workspace = ".";
         let lock = Self::lock_workspace(workspace)?;
         Ok(Self {
             package,
             workspace,
-            shared,
             _lock: lock,
         })
     }
@@ -46,7 +39,7 @@ impl Build {
     fn lock_workspace(workspace: &str) -> Result<File, &'static str> {
         let root = Path::new(workspace);
         if !root.join("Cargo.toml").is_file() {
-            return Err("找不到 Cargo 工作区，请检查插件 working_dir。");
+            return Err("找不到 Cargo 工作区，请检查启动目录。");
         }
         let dir = root.join("target");
         let file = fs::create_dir_all(&dir)
@@ -64,40 +57,22 @@ impl Build {
     }
 
     pub async fn run_build(&self, pull: bool) -> Result<(), &'static str> {
-        let (mut command, failed) = if self.shared {
+        let (mut command, failed) = {
             let dir = SHARED_DIR.get().ok_or("共享发布目录未设置")?;
             let id = self
                 .package
                 .strip_suffix("-ext")
                 .ok_or("不是受支持的共享插件")?;
+            let id = id.replace('-', "_");
             let tool = dir.join(format!("shenctl{}", std::env::consts::EXE_SUFFIX));
             if !tool.is_file() {
                 return Err("共享发布目录缺少 shenctl，请先发布构建工具。未构建、未重载。");
             }
             let mut command = Command::new(tool);
-            command.args(["build", id, "--output-dir"]).arg(dir);
+            command.args(["build", &id, "--output-dir"]).arg(dir);
             (
                 command,
                 "共享插件构建或兼容检查失败，未切换；引擎变化需停机整组发布。",
-            )
-        } else {
-            let mut command = Command::new("cargo");
-            command.args([
-                "build",
-                "--release",
-                "--locked",
-                "--manifest-path",
-                "Cargo.toml",
-                "--target-dir",
-                "target",
-                "-p",
-                self.package,
-                "--bin",
-                self.package,
-            ]);
-            (
-                command,
-                "构建失败，未请求重载。请在工作区手动构建检查。上次运行版本不变。",
             )
         };
         if pull {

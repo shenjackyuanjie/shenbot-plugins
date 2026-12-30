@@ -8,9 +8,4 @@
 
 ## 构建与接入
 
-```powershell
-cargo build --release -p codex-ext
-```
-
-1. 配置文件沿用 `[main]` 结构，可直接 `--config` 指向本地已有的 `codex.toml`。
-2. 将 [codex.plugins.toml 模板](../../docs/examples/codex.plugins.toml) 复制到 `ica-plugin/plugins/codex.plugins.toml`（本地忽略文件）并确认 `binary`、`args` 指向本机路径；宿主按清单加载原生 `codex-ext`。
+按[原生版部署](../../docs/shared-host.md)整组构建。在 [shared.toml](../../docs/examples/shared.toml) 启用 `codex`，`--config` 指向已有 `[main]` 结构的 `codex.toml`。

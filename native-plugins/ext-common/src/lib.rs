@@ -1,7 +1,5 @@
-//! ICA 原生外部进程插件公共基础设施。
-//!
-//! 外部插件的 `stdout` 专用于 NDJSON 协议帧；为了避免 stderr 重复打印，
-//! 通过 [`HostLogLayer`] 将 `tracing` 事件在握手前暂存到有界缓冲区，
+//! ICA 原生插件公共基础设施。
+//! 通过 [`HostLogLayer`] 将 `tracing` 事件在挂载前暂存到有界缓冲区，
 //! 待 `on_ready` 挂载 [`HostClient`] 后按 FIFO 顺序一次性回放并切换为实时结构化日志转发。
 
 use std::{
@@ -24,7 +22,7 @@ pub use upgrade::{Upgrade, set_shared_directory};
 /// 每次查询实时采样；实现应短小、不阻塞，不持有活跃实例的强引用。
 pub struct ServiceStatus(pub Box<dyn Fn() -> String + Send + Sync>);
 
-/// 握手完成前默认最多缓存的启动日志条数，超出时丢弃最早条目。
+/// 挂载完成前默认最多缓存的启动日志条数，超出时丢弃最早条目。
 pub const DEFAULT_BUFFER_CAPACITY: usize = 128;
 
 /// 结构化日志目标抽象；生产环境直接由 [`HostClient`] 实现，单测可注入内存桩。
@@ -158,23 +156,6 @@ impl<S: Subscriber> Layer<S> for HostLogLayer {
         };
         self.emit(level, text);
     }
-}
-
-/// 初始化全局 `tracing` 订阅器（默认 `info`，可通过 `RUST_LOG` 覆盖）并返回 [`HostLogLayer`] 句柄。
-pub fn init_host_logging() -> HostLogLayer {
-    init_host_logging_with_default("info")
-}
-
-/// 使用自定义默认日志级别过滤器初始化全局 `tracing` 订阅器并返回 [`HostLogLayer`] 句柄。
-pub fn init_host_logging_with_default(default_filter: &str) -> HostLogLayer {
-    let layer = HostLogLayer::new();
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
-    let _ = tracing_subscriber::registry()
-        .with(filter)
-        .with(layer.clone())
-        .try_init();
-    layer
 }
 
 /// 为一次挂载创建专用过滤器与日志目标，供工厂通过 `with_default` 临时使用。

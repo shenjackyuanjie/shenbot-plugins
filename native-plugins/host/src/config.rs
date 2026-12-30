@@ -65,6 +65,12 @@ impl Config {
                     || unit.reload_mode == "serial",
                 "独占资源插件必须串行更新"
             );
+            ensure!(
+                unit.library
+                    .file_name()
+                    .is_some_and(|name| Path::new(name) == unit.library),
+                "插件库需为同目录文件名"
+            );
             #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
             ensure!(
                 unit.library

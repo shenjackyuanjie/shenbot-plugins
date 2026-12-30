@@ -13,7 +13,7 @@ fn unavailable_is_not_a_successful_mount() {
 #[cfg(ds_monitor_source)]
 #[tokio::test]
 async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::Result<()> {
-    use ica_ext_sdk::{HostClient, PluginHandler, PluginToHost, Shutdown, ShutdownReason};
+    use ica_ext_sdk::{HostClient, PluginHandler, SendMessage, Shutdown, ShutdownReason};
     use serde_json::json;
     use std::{ffi::OsString, fs, time::Duration};
 
@@ -41,7 +41,16 @@ async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::
     assert!(mount(&["--help"]).is_err());
     let (manifest, handler) = mount(&[])?;
     assert!(!dir.path().join(".ds-monitor-tmp").exists());
-    let (root, mut frames) = HostClient::channel(8);
+    struct Sink(tokio::sync::mpsc::UnboundedSender<SendMessage>);
+    #[ica_ext_sdk::async_trait]
+    impl ica_ext_sdk::HostServices for Sink {
+        async fn send_message(&self, message: SendMessage) -> Result<(), String> {
+            self.0.send(message).unwrap();
+            Ok(())
+        }
+    }
+    let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let root = HostClient::new(std::sync::Arc::new(Sink(tx)));
     let host = root.scoped(manifest.id, None);
     let ack: ica_ext_sdk::HelloAck = serde_json::from_value(json!({
         "client_id": "fixture", "admin_list": [], "rooms": [],
@@ -55,14 +64,12 @@ async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::
         "role": "admin", "content": "/monitor off", "time_ms": 0,
         "is_from_self": false, "is_admin": false, "is_reply": false, "files": []
     }))?;
-    // 内存宿主不回 ACK；截获出站动作后取消等待。
-    let frame = tokio::select! {
-        _ = handler.on_message(host.clone(), event) => anyhow::bail!("未收到管理员权限提示"),
-        frame = tokio::time::timeout(Duration::from_secs(2), frames.recv()) => frame?.unwrap(),
-    };
-    let PluginToHost::SendMessage { message, .. } = serde_json::from_slice(&frame)? else {
-        anyhow::bail!("预期原会话的命令回复");
-    };
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        handler.on_message(host.clone(), event),
+    )
+    .await?;
+    let message = frames.try_recv()?;
     assert_eq!(message.reply_to.as_deref(), Some("fixture"));
     assert_eq!(message.room_id, -1);
     assert!(message.text.unwrap().contains("宿主管理员"));

@@ -1,4 +1,4 @@
-//! ICA 外部进程插件：合并群门卫（group_door）、Bridge 查询（bridge_query）与自动签到（sign）。
+//! ICA 原生插件：合并群门卫（group_door）、Bridge 查询（bridge_query）与自动签到（sign）。
 
 pub mod bridge_query;
 pub mod config;

@@ -3,7 +3,7 @@ name = "noticer-ext"
 version = "0.5.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "ICA 外部进程插件：本地 Webhook 提醒服务"
+description = "ICA 原生插件：本地 Webhook 提醒服务"
 
 [dependencies]
 anyhow = { workspace = true }

@@ -1,4 +1,4 @@
-//! Noticer ICA 外部进程插件核心库。
+//! Noticer ICA 原生插件核心库。
 //!
 //! 对齐 ica-native CPUI 内建 Noticer 的 0.5.0 单账号协议：单令牌 Bearer、
 //! `/config` 与 `/status` 账号视图、严格发送契约、`/v1/ask*` 提问与 SSE 快照流。

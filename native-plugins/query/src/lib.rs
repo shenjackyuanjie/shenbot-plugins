@@ -1,4 +1,4 @@
-//! Query 外部进程插件库模块：SimpleRockets 与鸿蒙应用市场查询。
+//! Query 原生插件库模块：SimpleRockets 与鸿蒙应用市场查询。
 
 pub mod config;
 pub mod hm_market;

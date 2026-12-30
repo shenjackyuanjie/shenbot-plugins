@@ -3,7 +3,7 @@ name = "ext-common"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "ICA 原生外部进程插件公共基础库：宿主结构化日志桥接"
+description = "ICA 原生插件公共基础库：宿主结构化日志桥接"
 
 [dependencies]
 shenctl = { path = "../shenctl" }

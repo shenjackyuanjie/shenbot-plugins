@@ -1345,7 +1345,7 @@ async fn send_reply_image(
 ) -> Result<(), ImageError> {
     let mime = image_mime(bytes).ok_or_else(|| ImageError::msg("不支持的回图格式。"))?;
     let ext = mime.trim_start_matches("image/");
-    // 优先写临时文件传绝对路径，避免超 ~11 MiB 的图片 Base64 撞上 16 MiB NDJSON 单行上限。
+    // 优先写临时文件传绝对路径，避免大图在内存中重复编码。
     let path = std::env::temp_dir().join(format!(
         "image-ext-{}-{}.{ext}",
         std::process::id(),

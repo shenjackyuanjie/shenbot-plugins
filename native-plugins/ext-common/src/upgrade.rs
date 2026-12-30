@@ -60,11 +60,11 @@ impl Upgrade {
             }
         };
 
-        if host.is_scoped() && !host.scoped_reload_allowed() {
+        if !host.scoped_reload_allowed() {
             let _ = reply("共享插件未获自重载权限，未构建。".into()).await;
             return true;
         }
-        let work = match shenctl::Build::prepare(self.package, host.is_scoped()) {
+        let work = match shenctl::Build::prepare(self.package) {
             Ok(work) => work,
             Err(reason) => {
                 let _ = reply(reason.into()).await;
@@ -102,7 +102,9 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn upgrade_rejects_untrusted_and_malformed_requests_before_build() {
-        let (root, _) = HostClient::channel(1);
+        struct Stub;
+        impl ica_ext_sdk::HostServices for Stub {}
+        let root = HostClient::new(std::sync::Arc::new(Stub));
         let host = root.scoped("demo".into(), None);
         let upgrade = Upgrade::new("/test", "demo-ext");
         for (content, admin, expected) in [

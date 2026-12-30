@@ -88,7 +88,7 @@ fn main() -> Result<()> {
 
 fn build(shared: bool, offline: bool, source: Option<&Path>) -> Result<()> {
     let mut cmd = Command::new("cargo");
-    cmd.args(["build", "--release", "--locked", "-j", "4"])
+    cmd.args(["build", "--release", "--locked", "-j", "2"])
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTFLAGS")
         .env_remove("DS_MONITOR_SOURCE");
@@ -106,20 +106,13 @@ fn build(shared: bool, offline: bool, source: Option<&Path>) -> Result<()> {
             "-C prefer-dynamic"
         };
         cmd.env("RUSTFLAGS", flags)
-            .args(["--target-dir", "target/shared", "-p", "plugin-host"]);
+            .args(["--target-dir", "target/shared", "-p", "shen-native"]);
         for id in PLUGINS {
             cmd.arg("-p")
                 .arg(format!("{}-plugin", id.replace('_', "-")));
         }
     } else {
-        cmd.args([
-            "--target-dir",
-            "target/launcher",
-            "-p",
-            "shen-launcher",
-            "-p",
-            "shenctl",
-        ]);
+        cmd.args(["--target-dir", "target/launcher", "-p", "shenctl"]);
     }
     ensure!(
         cmd.status().context("无法启动 Cargo")?.success(),

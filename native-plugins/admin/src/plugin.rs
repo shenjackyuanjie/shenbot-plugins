@@ -63,7 +63,14 @@ mod tests {
 
     #[tokio::test]
     async fn reload_keeps_logs_on_their_own_instance_and_revokes_old_output() {
-        let (root, mut frames) = HostClient::channel(16);
+        struct Logs(tokio::sync::mpsc::UnboundedSender<String>);
+        impl ica_ext_sdk::HostServices for Logs {
+            fn log(&self, _id: &str, _level: ica_ext_sdk::LogLevel, message: String) {
+                self.0.send(message).unwrap();
+            }
+        }
+        let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let root = HostClient::new(std::sync::Arc::new(Logs(tx)));
         let mount = || {
             let host = root.scoped("admin".into(), None);
             let layer = HostLogLayer::new();
@@ -89,7 +96,7 @@ mod tests {
         );
         let mut logs = String::new();
         while let Ok(frame) = frames.try_recv() {
-            logs.push_str(&String::from_utf8(frame).unwrap());
+            logs.push_str(&frame);
         }
         assert!(!logs.contains("grace_ms=101"));
         assert!(logs.contains("grace_ms=202"));

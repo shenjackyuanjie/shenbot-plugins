@@ -304,7 +304,9 @@ mod tests {
             log_layer: HostLogLayer::new(),
             tasks: Mutex::new(JoinSet::new()),
         };
-        let (host, _frames) = HostClient::channel(8);
+        struct Stub;
+        impl ica_ext_sdk::HostServices for Stub {}
+        let host = HostClient::new(std::sync::Arc::new(Stub));
         let state = |ready, id| ConnectionState {
             ready,
             account: Some(id),

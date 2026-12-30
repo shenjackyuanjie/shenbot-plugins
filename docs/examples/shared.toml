@@ -1,4 +1,4 @@
-# 与 plugin-host.exe、shen_host.dll 和业务 DLL 放在一起。先配置，再按需启用。
+# 与 shenbot.exe、shen_engine.dll 和业务 DLL 放在一起。先配置，再按需启用。
 # 相对库路径基于本文件；args 中相对路径基于 native-plugins 工作目录。
 
 [[plugins]]

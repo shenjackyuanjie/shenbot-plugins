@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    API_VERSION, VERSION,
+    VERSION,
     ask::{AskInbound, AskStore},
     commands,
     config::Config,
@@ -102,7 +102,6 @@ impl NoticerPlugin {
     }
 
     async fn start_services(&self, host: &HostClient) {
-        let shared = host.is_scoped();
         let mut slot = self.running.lock().await;
         if slot.is_some() || self.stopped.load(Ordering::Acquire) {
             return;
@@ -199,37 +198,7 @@ impl NoticerPlugin {
             worker_handle,
         });
 
-        if shared {
-            tracing::info!(rooms = self.config.rooms.len(), "noticer：HTTP 服务已启动");
-        } else {
-            let rooms_summary = if self.config.rooms.is_empty() {
-                "  (no rooms configured)".to_owned()
-            } else {
-                self.config
-                    .rooms
-                    .iter()
-                    .map(|(name, room)| {
-                        format!("  {name}: {} ({})", room.room_id, room.description)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            tracing::info!(
-                "HTTP server started on {}\nnoticer/{API_VERSION} queue_capacity={} send_timeout={}s retry={}x/{}s auth={} rooms={}\n{}",
-                bind_addr,
-                settings.queue_capacity,
-                settings.send_timeout_seconds,
-                settings.retry_attempts,
-                settings.retry_delay_seconds,
-                if self.config.auth_required {
-                    "enabled"
-                } else {
-                    "disabled(legacy)"
-                },
-                self.config.rooms.len(),
-                rooms_summary,
-            );
-        }
+        tracing::info!(rooms = self.config.rooms.len(), "noticer：HTTP 服务已启动");
         if self.config.legacy_format {
             tracing::info!(
                 "noticer：正在使用旧版 [main]/[rooms] 配置格式，建议迁移到 [noticer] token 与 [noticer.rooms]"
@@ -317,8 +286,8 @@ impl PluginHandler for Handler {
 
     async fn on_ready(&self, host: HostClient, ack: HelloAck) {
         self.log_layer.attach(host.clone());
-        let shared = host.is_scoped();
-        if shared && !self.plugin.startup_warnings.is_empty() {
+
+        if !self.plugin.startup_warnings.is_empty() {
             tracing::warn!(
                 count = self.plugin.startup_warnings.len(),
                 "Noticer 配置存在警告"
@@ -447,7 +416,9 @@ mod tests {
             (plugin, handler)
         };
         let (failed, handler) = candidate();
-        let (root, _) = HostClient::channel(4);
+        struct Stub;
+        impl ica_ext_sdk::HostServices for Stub {}
+        let root = HostClient::new(std::sync::Arc::new(Stub));
         let host = root.scoped("noticer".into(), None);
         failed.start_services(&host).await;
         assert!(handler.startup_error().is_some());

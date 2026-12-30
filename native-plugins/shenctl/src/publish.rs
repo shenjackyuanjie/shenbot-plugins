@@ -22,14 +22,14 @@ pub fn release(output: &Path, only: Option<&str>, monitor: bool, std: &Path) -> 
     let bin = Path::new("target/shared/release");
     let launcher = Path::new("target/launcher/release");
     let engine = digest(&bin.join(library("engine")))?;
-    let runtime = digest(&bin.join(library("host")))?;
+    let runtime = digest(&bin.join(format!("shenbot{EXE_SUFFIX}")))?;
     fs::create_dir_all(output)?;
     let staging = tempfile::tempdir_in(output)?;
     let stage = staging.path();
     let mut files = Vec::new();
     for src in [
         bin.join(library("engine")),
-        bin.join(library("host")),
+        bin.join(format!("shenbot{EXE_SUFFIX}")),
         std.to_owned(),
     ] {
         let name = src.file_name().context("公共库缺少文件名")?;
@@ -44,13 +44,10 @@ pub fn release(output: &Path, only: Option<&str>, monitor: bool, std: &Path) -> 
         }
     }
     if only.is_none() {
-        for program in ["plugin-host", "shenctl"] {
-            let name = format!("{program}{EXE_SUFFIX}");
-            let src = launcher.join(&name);
-            // Windows 不能原地替换正在运行的工具。未变化时无需写回。
-            if output.join(&name).is_file() && digest(&output.join(&name))? == digest(&src)? {
-                continue;
-            }
+        let name = format!("shenctl{EXE_SUFFIX}");
+        let src = launcher.join(&name);
+        // Windows 不能原地替换正在运行的工具。未变化时无需写回。
+        if !output.join(&name).is_file() || digest(&output.join(&name))? != digest(&src)? {
             fs::copy(src, stage.join(&name))?;
             files.push(name.into());
         }
@@ -87,7 +84,7 @@ pub fn release(output: &Path, only: Option<&str>, monitor: bool, std: &Path) -> 
     }
     println!(
         "已发布 {} → {}",
-        only.unwrap_or("共享宿主及插件"),
+        only.unwrap_or("单进程 Bot 及插件"),
         output.display()
     );
     Ok(())

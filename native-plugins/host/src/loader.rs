@@ -34,7 +34,7 @@ pub fn init(dir: &Path) -> Result<()> {
     engine::ext_common::set_shared_directory(dir).map_err(anyhow::Error::msg)?;
     let hashes = (
         digest(&dir.join(format!("{DLL_PREFIX}shen_engine{DLL_SUFFIX}")))?,
-        digest(&dir.join(format!("{DLL_PREFIX}shen_host{DLL_SUFFIX}")))?,
+        digest(&std::env::current_exe()?)?,
     );
     ABI.set(hashes)
         .map_err(|_| anyhow::anyhow!("重复初始化共享引擎"))
