@@ -50,6 +50,10 @@
 cargo build --release --manifest-path native-plugins/Cargo.toml
 ```
 
+### 原生命令与状态服务
+
+Admin、Codex、Image、Namer 使用 SDK 命令注册表。宿主管理员可直接发送 `/admin services` 查看同一共享进程中 Query 与 Noticer 的脱敏状态。详见[命令和共享服务](docs/shared-host.md#命令和共享服务)。
+
 ### 管理员升级原生插件
 
 六个插件共用 `ext_common::upgrade!`，以插件 ID 为命令名：`/admin upgrade`、`/query upgrade`、`/noticer upgrade`、`/codex upgrade`、`/image upgrade`、`/namer upgrade`。`/sr` 与 `/hm` 属于同一个 `query`，签到与群管属于 `admin`。

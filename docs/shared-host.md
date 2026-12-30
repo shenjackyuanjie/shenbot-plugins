@@ -24,6 +24,18 @@ Windows 可将 `python3` 换为 `python`。指定其他发布目录用 `--output
 
 离线验证使用独立临时配置和模拟回执。检查同进程握手、同一请求编号空间、反序回执、系统消息、独立管理、端口重绑、监测单写锁、被损坏的产物和正常退出。不发到真实账号，不启动真实监测工作。若启用了监测构建，务必阅读 [版本约束和 GPL 许可](ds-monitor-shared.md)。
 
+## 命令和共享服务
+
+`/admin services` 由 Admin 的命令表路由。仅宿主管理员直接发送时响应，自发、引用、附加参数和相似后缀不触发。输出只列同一共享宿主中已发布 `ext_common::ServiceStatus` 的实例，按清单顺序显示：
+
+- `query`：本代识别的 SR、HM 业务动作计数，包括帮助和参数提示，不等于外部 HTTP 成功次数。
+- `noticer`：提醒服务就绪状态和发送队列深度/容量，不包含地址、账号、房间、令牌或消息。
+
+Admin 不要求两个提供者同时启用。停用后对应行消失；重载 Query 后新一代从零计数。独立运行 Admin 或无提供者时明确提示没有活动的状态服务。
+命令表也用于 `/bot-history`、`/bot-search`、`/bot-media`、`/codex`、`/image` 和 `/namer` 系列；既有权限和参数规则保留。名竞命令的换行、名字内部空格和旧别名保持原语义。
+
+本轮改动涉及 SDK 的 Rust trait。即使之前已使用 0.10 开发版，也要同步两仓、整组重建和切换，不能把新库单独装进旧宿主。
+
 ## 迁移
 
 1. 检查 `native-plugins/target/dist/shared.toml`（首次构建自动复制 [模板](examples/shared.toml)，后续不覆盖）。模板只启用 Query，各项按需设 `enabled = true`。插件参数相对 `native-plugins`，配置和数据库凭据仅放本机。`ds_monitor` 未提供外部源码时保持禁用。
