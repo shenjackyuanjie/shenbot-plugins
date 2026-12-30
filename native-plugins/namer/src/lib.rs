@@ -12,6 +12,7 @@ use ext_common::HostLogLayer;
 use ica_ext_sdk::{
     ConnectionState, HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, SdkError,
     SendMessage, Shutdown, Subscribe, async_trait,
+    commands::{Command, CommandRegistry},
 };
 use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
@@ -51,35 +52,44 @@ fn help() -> String {
     )
 }
 
+#[derive(Clone, Copy)]
 enum Route {
     Help,
-    Local,
-    Cli,
+    Local(local::Mode),
+    Cli(cli::Mode),
+    OpenBox(cli::openbox::Mode),
 }
 
-// 严格按完整命令匹配，避免未知后缀或下划线写法落到 /namer。
-fn parse(text: &str) -> Option<(Route, &str, &str)> {
-    let end = text.find(char::is_whitespace).unwrap_or(text.len());
-    let (token, input) = text.split_at(end);
-    let cmd = match token {
-        "/namer-cqd" => "/namer-cqp",
-        "/namer-bcp" => "/namer-cp",
-        "/namer-fzp" => "/namer-fp",
-        "/namer-dp" => "/namer-wcp",
-        other => other,
-    };
-    let route = match cmd {
-        "/namer-help" if input.trim().is_empty() => Route::Help,
-        "/namer-peek" | "/namer-peeks" | "/namer-team" | "/namer-teams" | "/namer-base" => {
-            Route::Local
-        }
-        "/namer" | "/namerena" | "/namer-fight" | "/namer-pf" | "/namer-pp" | "/namer-pd"
-        | "/namer-qp" | "/namer-qd" | "/namer-todiy" | "/namer-cqp" | "/namer-cp" | "/namer-fp"
-        | "/namer-wcp" | "/namer-fsp" | "/namer-pjp" => Route::Cli,
-        _ => return None,
-    };
-    Some((route, cmd, input))
-}
+const COMMANDS: CommandRegistry<Route> = {
+    use Route::{Cli, Help, Local, OpenBox};
+    use cli::Mode::{Evaluate, Fight, Score};
+    use cli::openbox::Mode::{Cqp, Diy, Pair};
+    use local::Mode::{Base, Peek, Team};
+
+    CommandRegistry::new(&[
+        Command::new(UPGRADE.command, Cli(Evaluate)),
+        Command::new("/namerena", Cli(Evaluate)),
+        Command::new("/namer-help", Help),
+        Command::new("/namer-peek", Local(Peek(true))),
+        Command::new("/namer-peeks", Local(Peek(false))),
+        Command::new("/namer-team", Local(Team(true))),
+        Command::new("/namer-teams", Local(Team(false))),
+        Command::new("/namer-base", Local(Base)),
+        Command::new("/namer-fight", Cli(Fight)),
+        Command::new("/namer-pf", Cli(Score("pf"))),
+        Command::new("/namer-pp", Cli(Score("pp"))),
+        Command::new("/namer-pd", Cli(Score("pd"))),
+        Command::new("/namer-qp", Cli(Score("qp"))),
+        Command::new("/namer-qd", Cli(Score("qd"))),
+        Command::new("/namer-todiy", OpenBox(Diy)),
+        Command::new("/namer-cqp", OpenBox(Cqp)).aliases(&["/namer-cqd"]),
+        Command::new("/namer-cp", OpenBox(Pair("teammate_fz.toml"))).aliases(&["/namer-bcp"]),
+        Command::new("/namer-fp", OpenBox(Pair("teammate_bc.toml"))).aliases(&["/namer-fzp"]),
+        Command::new("/namer-wcp", OpenBox(Pair("teammate_wc.toml"))).aliases(&["/namer-dp"]),
+        Command::new("/namer-fsp", OpenBox(Pair("teammate_pj.toml"))),
+        Command::new("/namer-pjp", OpenBox(Pair("teammate_fs.toml"))),
+    ])
+};
 
 struct Handler {
     cfg: Settings,
@@ -157,20 +167,21 @@ impl Request<'_> {
         } else {
             let result = job
                 .scope(async {
+                    if let Route::Cli(cli::Mode::Score("pf")) = route
+                        && let Some(progress) = cli::progress(cfg, input)
+                    {
+                        self.reply(progress, Some(&job)).await;
+                    }
                     match route {
                         Route::Help => Ok(help()),
-                        Route::Local => local::execute(cfg, cmd, input).await,
-                        Route::Cli => {
-                            if let Some(progress) = cli::progress(cfg, cmd, input) {
-                                self.reply(progress, Some(&job)).await;
-                            }
-                            // 登记或等待进度回执时可能已经卸载，避免此时再启动子进程。
-                            if !self.handler.current(&self.source) {
-                                archive::error("skipped_unloaded");
-                                anyhow::bail!("skipped_unloaded");
-                            }
-                            cli::execute(cfg, cmd, input).await
+                        Route::Local(mode) => local::execute(mode, input).await,
+                        // 登记或等待进度回执时可能已经卸载，避免此时再启动子进程。
+                        _ if !self.handler.current(&self.source) => {
+                            archive::error("skipped_unloaded");
+                            anyhow::bail!("skipped_unloaded");
                         }
+                        Route::Cli(mode) => cli::execute(cfg, mode, input).await,
+                        Route::OpenBox(mode) => cli::openbox::execute(cfg, mode, cmd, input).await,
                     }
                 })
                 .await;
@@ -220,15 +231,19 @@ impl PluginHandler for Handler {
         {
             return;
         }
-        let Some((route, cmd, input)) = parse(&msg.content) else {
+        let Some(hit) = COMMANDS.resolve(&msg.content) else {
             return;
         };
-        // 换行后的 upgrade 是竞技场名字，不得触发管理员构建。
+        let (route, cmd, input) = (hit.action, hit.name, hit.rest);
+        if matches!(route, Route::Help) && !input.trim().is_empty() {
+            return;
+        }
+        // 仅首行有参数时交给升级处理器；换行后的 upgrade 是竞技场名字。
         if cmd == UPGRADE.command
             && input
                 .lines()
                 .next()
-                .is_some_and(|line| line.split_whitespace().next() == Some("upgrade"))
+                .is_some_and(|line| !line.trim().is_empty())
             && UPGRADE
                 .handle_with(&host, &msg, |reply| async {
                     if !self.current(&source) {
@@ -278,7 +293,7 @@ pub fn build_plugin(
         name: "名竞小工具".into(),
         version: VERSION.into(),
         subscribe: Subscribe {
-            commands: vec![UPGRADE.command.into()],
+            commands: COMMANDS.commands(),
             connection_events: true,
             ..Subscribe::default()
         },

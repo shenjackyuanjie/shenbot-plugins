@@ -1,6 +1,6 @@
 //! 原生插件负责参数编排；战斗、评分与导出仍使用原 JS / tswn 引擎。
 mod engine;
-mod openbox;
+pub(crate) mod openbox;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -24,10 +24,14 @@ fn body(input: &str) -> &str {
     input.split_once('\n').map_or(input, |(_, s)| s)
 }
 
-pub fn progress(cfg: &Settings, cmd: &str, input: &str) -> Option<String> {
-    if cmd != "/namer-pf" {
-        return None;
-    }
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Evaluate,
+    Fight,
+    Score(&'static str),
+}
+
+pub fn progress(cfg: &Settings, input: &str) -> Option<String> {
     let count = body(input).lines().filter(|s| !s.trim().is_empty()).count();
     if count == 0 {
         return None;
@@ -43,15 +47,8 @@ pub fn progress(cfg: &Settings, cmd: &str, input: &str) -> Option<String> {
     ))
 }
 
-pub async fn execute(cfg: &Settings, cmd: &str, input: &str) -> Result<String> {
-    let mode = cmd.strip_prefix("/namer-").unwrap_or(cmd);
-    if !matches!(
-        mode,
-        "/namer" | "/namerena" | "fight" | "pp" | "pd" | "qp" | "qd" | "pf"
-    ) {
-        return openbox::execute(cfg, cmd, input).await;
-    }
-    if mode.starts_with('/') && !input.contains('\n') && input.contains(' ') {
+pub async fn execute(cfg: &Settings, mode: Mode, input: &str) -> Result<String> {
+    if matches!(mode, Mode::Evaluate) && !input.contains('\n') && input.contains(' ') {
         return invalid(
             "invalid_input",
             "请使用 /namerena 命令，然后换行输入名字，例如：\n/namerena\n张三\n李四\n王五\n",
@@ -78,9 +75,9 @@ pub async fn execute(cfg: &Settings, cmd: &str, input: &str) -> Result<String> {
     let tswn = compare.as_ref();
     let start = Instant::now();
     let mut lines = match mode {
-        "/namer" | "/namerena" => evaluate(&js, tswn, body).await?,
-        "fight" => fight(&js, tswn, body).await?,
-        _ => score(&js, tswn, body, mode).await?,
+        Mode::Evaluate => evaluate(&js, tswn, body).await?,
+        Mode::Fight => fight(&js, tswn, body).await?,
+        Mode::Score(metric) => score(&js, tswn, body, metric).await?,
     };
     let runtime = js.runtime.unwrap();
     lines.push(format!(

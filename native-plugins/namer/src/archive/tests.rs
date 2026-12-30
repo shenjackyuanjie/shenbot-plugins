@@ -36,13 +36,10 @@ fn literal_names_and_dsl_overlays_keep_their_own_boundaries() {
     let player = &local["groups"][0]["members"][0];
     assert_eq!(player["name"], " A+B+ol:{bad ");
     assert_eq!(player["team"], "队 ");
-    let pair = model::request(
-        "/namer-cp",
-        " 甲@队+ol:{\"技能\":\"a++b\"}++乙+diy[1] {\"火+球\":2}\n丙",
-        10000,
-        true,
-    )
-    .unwrap();
+    let hit = crate::COMMANDS
+        .resolve("/namer-bcp 甲@队+ol:{\"技能\":\"a++b\"}++乙+diy[1] {\"火+球\":2}\n丙")
+        .unwrap();
+    let pair = model::request(hit.name, hit.rest, 10000, true).unwrap();
     let members = &pair["groups"][0]["members"];
     assert_eq!(members[0]["overlays"][0]["value"]["技能"], "a++b");
     assert_eq!(members[1]["overlays"][0]["skills"]["火+球"], 2);

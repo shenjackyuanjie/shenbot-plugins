@@ -172,17 +172,19 @@ async fn pair(
         .join("\n"))
 }
 
-pub(super) async fn execute(cfg: &Settings, cmd: &str, input: &str) -> Result<String> {
-    let teammate = match cmd {
-        "/namer-cp" | "/namer-bcp" => Some("teammate_fz.toml"),
-        "/namer-fp" | "/namer-fzp" => Some("teammate_bc.toml"),
-        "/namer-wcp" | "/namer-dp" => Some("teammate_wc.toml"),
-        "/namer-fsp" => Some("teammate_pj.toml"),
-        "/namer-pjp" => Some("teammate_fs.toml"),
-        "/namer-cqp" | "/namer-cqd" | "/namer-todiy" => None,
-        _ => return invalid("unknown_command", "未知名竞命令"),
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Pair(&'static str),
+    Cqp,
+    Diy,
+}
+
+pub async fn execute(cfg: &Settings, mode: Mode, cmd: &str, input: &str) -> Result<String> {
+    let teammate = match mode {
+        Mode::Pair(name) => Some(name),
+        Mode::Cqp | Mode::Diy => None,
     };
-    let diy = cmd == "/namer-todiy";
+    let diy = matches!(mode, Mode::Diy);
     let body = if teammate.is_some() {
         input
     } else if let Some((_, body)) = input.split_once('\n') {

@@ -84,6 +84,13 @@ async fn simulate() -> Result<()> {
     write_frame(&mut tx, &quote).await?;
     write_frame(&mut tx, &event(-3, "typo", "/namer_team")).await?;
 
+    // 换行后的 upgrade 是选手名字，应走普通计算而不是升级鉴权。
+    write_frame(&mut tx, &event(-3, "player", "/namer  \r\nupgrade")).await?;
+    let (id, player) = reply(&mut rx).await?;
+    assert_eq!(player.reply_to.as_deref(), Some("player"));
+    assert!(player.text.unwrap().contains("未找到namerena运行文件"));
+    write_frame(&mut tx, &json!({"type":"response","req_id":id,"ok":true})).await?;
+
     // peek 将单空格当作名字；空行则不占额度。
     let at_limit = format!("/namer-peek{}", "\r\n\r\n ".repeat(128));
     write_frame(&mut tx, &event(-3, "limit", &at_limit)).await?;

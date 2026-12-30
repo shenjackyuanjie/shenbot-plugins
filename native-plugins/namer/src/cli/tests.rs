@@ -62,7 +62,7 @@ async fn js_winner_is_an_input_index_and_not_raw_engine_output() {
         use_tswn_compare: false,
         ..Settings::default()
     };
-    let text = execute(&cfg, "/namer-fight", "\nAlpha+Beta").await.unwrap();
+    let text = execute(&cfg, Mode::Fight, "\nAlpha+Beta").await.unwrap();
     assert!(matches!(text.lines().next(), Some("0" | "1")), "{text}");
 }
 

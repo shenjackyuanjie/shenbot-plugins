@@ -171,14 +171,7 @@ pub(super) fn local(cmd: &str) -> bool {
 pub(super) fn pair(cmd: &str) -> bool {
     matches!(
         cmd,
-        "/namer-cp"
-            | "/namer-fp"
-            | "/namer-wcp"
-            | "/namer-fsp"
-            | "/namer-pjp"
-            | "/namer-bcp"
-            | "/namer-fzp"
-            | "/namer-dp"
+        "/namer-cp" | "/namer-fp" | "/namer-wcp" | "/namer-fsp" | "/namer-pjp"
     )
 }
 
@@ -225,7 +218,7 @@ pub(super) fn request(cmd: &str, input: &str, rounds: u32, compare: bool) -> Res
             .filter(|s| !s.trim().is_empty())
         {
             let mut seed = Value::Null;
-            let mut value = if diy || matches!(cmd, "/namer-cqp" | "/namer-cqd") {
+            let mut value = if diy || cmd == "/namer-cqp" {
                 line.trim()
             } else {
                 line

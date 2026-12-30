@@ -8,7 +8,7 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 
 use self::game::{Player, Stats, upgrade};
-use crate::{Settings, VERSION, archive};
+use crate::{VERSION, archive};
 
 const PROPS: [&str; 8] = ["HP", "攻", "防", "速", "敏", "魔", "抗", "智"];
 // 普通面板用全称，base 面板使用 sqrtools 的简称。
@@ -53,19 +53,25 @@ const SKILLS: [(&str, &str); 35] = [
 // 成功时同时返回展示文本和结构化结果；输入错误只回复提示，存档标为失败。
 type LocalResult = Result<(String, Value), String>;
 
-pub async fn execute(_cfg: &Settings, cmd: &str, input: &str) -> anyhow::Result<String> {
-    let operation = match cmd {
-        "/namer-peek" | "/namer-peeks" => "convert_name",
-        "/namer-team" | "/namer-teams" => "convert_team",
-        "/namer-base" => "convert_base",
-        _ => anyhow::bail!("不支持的本地命令"),
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Peek(bool),
+    Team(bool),
+    Base,
+}
+
+pub async fn execute(mode: Mode, input: &str) -> anyhow::Result<String> {
+    let operation = match mode {
+        Mode::Peek(_) => "convert_name",
+        Mode::Team(_) => "convert_team",
+        Mode::Base => "convert_base",
     };
     let call = archive::begin_call("rust", operation, None, None, json!({})).await?;
     let body = input.split_once('\n').map(|(_, body)| body);
-    let result = match cmd {
-        "/namer-peek" | "/namer-peeks" => peek(body, cmd == "/namer-peek"),
-        "/namer-team" | "/namer-teams" => team(body, cmd == "/namer-team"),
-        _ => base::convert(body),
+    let result = match mode {
+        Mode::Peek(sorted) => peek(body, sorted),
+        Mode::Team(sorted) => team(body, sorted),
+        Mode::Base => base::convert(body),
     };
     match result {
         Ok((reply, output)) => {
@@ -221,9 +227,8 @@ mod tests {
     async fn team_applies_bonuses_without_changing_skill_order_or_other_teams() {
         let first = "大家好啊，我是媒莺旷籍@otto";
         let second = "大家好啊，我是婪蛤渤泪@otto";
-        let cfg = Settings::default();
         let input = format!("\n{first}\n{second}");
-        let sorted = execute(&cfg, "/namer-team", &input).await.unwrap();
+        let sorted = execute(Mode::Team(true), &input).await.unwrap();
         assert_eq!(
             sorted,
             format!(
@@ -234,11 +239,11 @@ mod tests {
              版本: {VERSION}"
             )
         );
-        let raw = execute(&cfg, "/namer-teams", &input).await.unwrap();
+        let raw = execute(Mode::Team(false), &input).await.unwrap();
         assert!(raw.find("魅惑:4").unwrap() < raw.find("伤害反弹:10").unwrap());
         let split = input.replacen("@otto", "@other", 1);
-        let mixed = execute(&cfg, "/namer-team", &split).await.unwrap();
-        let solo = execute(&cfg, "/namer-peek", &split).await.unwrap();
+        let mixed = execute(Mode::Team(true), &split).await.unwrap();
+        let solo = execute(Mode::Peek(true), &split).await.unwrap();
         assert_eq!(mixed, solo.replace("版本:", "版本: "));
     }
 
@@ -253,9 +258,7 @@ mod tests {
 
     #[tokio::test]
     async fn base_reports_distinct_last_active_and_seat_potential() {
-        let text = execute(&Settings::default(), "/namer-base", "\nmario")
-            .await
-            .unwrap();
+        let text = execute(Mode::Base, "\nmario").await.unwrap();
         assert!(text.starts_with("HP: 293 / 317\n(26,37,63,50,22,50,45,1,17,31)"));
         assert!(text.contains("#14 净化: 20 / 32 (24,36,44,46)\n    ↑末尾座位加成: 06 12\n#15 瘟疫: 10 / 44 (35,39,32,15)\n    ↑末尾主动"));
     }

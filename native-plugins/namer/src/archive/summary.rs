@@ -89,7 +89,7 @@ fn status(success: bool, failed: bool) -> &'static str {
 fn expected(cmd: &str, compare: bool) -> &'static [&'static str] {
     if model::local(cmd) {
         &["rust"]
-    } else if model::pair(cmd) || matches!(cmd, "/namer-todiy" | "/namer-cqp" | "/namer-cqd") {
+    } else if model::pair(cmd) || matches!(cmd, "/namer-todiy" | "/namer-cqp") {
         &["tswn"]
     } else if compare {
         &["md5", "tswn"]
