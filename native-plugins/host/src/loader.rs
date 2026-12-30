@@ -1,10 +1,10 @@
 //! 仅可信的锁步构建。插件关闭是逻辑退场，不卸载仍可能存在代码引用的动态库。
 use crate::config::Unit;
 use anyhow::{Context, Result, ensure};
-use engine::{FactoryFn, Instance};
-use ica_ext_sdk::{PluginHandler, PluginManifest};
+use engine::FactoryFn;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use shen_runtime::Factory;
 use std::{
     env::consts::{DLL_EXTENSION, DLL_PREFIX, DLL_SUFFIX},
     ffi::OsString,
@@ -14,7 +14,6 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-pub type Factory = Arc<dyn Fn() -> Result<Instance> + Send + Sync>;
 #[derive(Deserialize)]
 struct Build {
     abi: u32,
@@ -32,7 +31,7 @@ fn digest(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 pub fn init(dir: &Path) -> Result<()> {
-    ica_ext_sdk::utils::set_shared_directory(dir).map_err(anyhow::Error::msg)?;
+    engine::ext_common::set_shared_directory(dir).map_err(anyhow::Error::msg)?;
     let hashes = (
         digest(&dir.join(format!("{DLL_PREFIX}shen_engine{DLL_SUFFIX}")))?,
         digest(&dir.join(format!("{DLL_PREFIX}shen_host{DLL_SUFFIX}")))?,
@@ -124,16 +123,22 @@ fn factory_for(unit: &Unit) -> Result<FactoryFn> {
     Ok(ptr)
 }
 
-pub fn load(unit: &Unit) -> Result<(PluginManifest, Arc<dyn PluginHandler>, Factory)> {
+pub fn register(unit: Unit) -> shen_runtime::Unit {
+    shen_runtime::Unit {
+        id: unit.id.clone(),
+        enabled: unit.enabled,
+        allow_self_reload: unit.allow_self_reload,
+        drain_timeout_ms: unit.drain_timeout_ms,
+        serial: unit.reload_mode == "serial",
+        load: Box::new(move || load(&unit)),
+    }
+}
+
+fn load(unit: &Unit) -> Result<Factory> {
     let create = factory_for(unit)?;
-    let id = unit.id.clone();
     let args = unit.args.iter().map(OsString::from).collect::<Vec<_>>();
-    let f: Factory = Arc::new(move || {
-        let (manifest, handler) = catch_unwind(AssertUnwindSafe(|| create(args.clone())))
-            .map_err(|_| anyhow::anyhow!("插件工厂 panic"))??;
-        ensure!(manifest.id == id, "插件与配置 ID 不符");
-        Ok((manifest, handler))
-    });
-    let (m, h) = f()?;
-    Ok((m, h, f))
+    Ok(Arc::new(move || {
+        catch_unwind(AssertUnwindSafe(|| create(args.clone())))
+            .map_err(|_| anyhow::anyhow!("插件工厂 panic"))?
+    }))
 }

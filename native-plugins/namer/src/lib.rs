@@ -11,17 +11,13 @@ use anyhow::Result;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
     ConnectionState, HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, SdkError,
-    SendMessage, Shutdown, Subscribe, async_trait, utils::CargoUpgrade,
+    SendMessage, Shutdown, Subscribe, async_trait,
 };
 use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const UPGRADE: CargoUpgrade = CargoUpgrade {
-    command: "/namer",
-    package: env!("CARGO_PKG_NAME"),
-    workspace: ".",
-};
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/namer");
 const ARCHIVE_FAILED: &str = "记录服务不可用，请联系管理员检查配置。";
 
 #[derive(Clone, Deserialize)]

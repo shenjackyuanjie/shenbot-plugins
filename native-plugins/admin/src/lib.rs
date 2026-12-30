@@ -20,11 +20,7 @@ use crate::{config::GroupDoorConfig, sign::SignService, state::RuntimeState};
 pub const PLUGIN_ID: &str = "admin";
 pub const PLUGIN_NAME: &str = "群管与签到工具集";
 
-const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
-    command: "/admin",
-    package: env!("CARGO_PKG_NAME"),
-    workspace: "native-plugins",
-};
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/admin");
 
 pub fn plugin_manifest() -> PluginManifest {
     PluginManifest {

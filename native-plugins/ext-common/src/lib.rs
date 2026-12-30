@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod upgrade;
 use ica_ext_sdk::{HostClient, LogLevel, PluginHandler};
 use tracing::instrument::WithSubscriber;
 use tracing::{
@@ -17,6 +18,7 @@ use tracing::{
     field::{Field, Visit},
 };
 use tracing_subscriber::{EnvFilter, Layer, layer::Context, prelude::*};
+pub use upgrade::{Upgrade, set_shared_directory};
 
 /// 握手完成前默认最多缓存的启动日志条数，超出时丢弃最早条目。
 pub const DEFAULT_BUFFER_CAPACITY: usize = 128;
@@ -182,7 +184,7 @@ struct SharedHandler<H> {
     dispatch: tracing::Dispatch,
 }
 
-/// 每次轮询回调时恢复此实例的订阅器，允许同名新旧实例在同一线程交错运行。
+/// 每次轮询时恢复实例订阅器；业务只走 on_event，由内层处理器解派具体回调。
 pub fn shared_handler(handler: impl PluginHandler, layer: HostLogLayer) -> Arc<dyn PluginHandler> {
     Arc::new(SharedHandler {
         inner: handler,
@@ -190,34 +192,32 @@ pub fn shared_handler(handler: impl PluginHandler, layer: HostLogLayer) -> Arc<d
     })
 }
 
-macro_rules! forward_callbacks {
-    ($($name:ident($payload:ty)),+ $(,)?) => {
-        #[ica_ext_sdk::async_trait]
-        impl<H: PluginHandler> PluginHandler for SharedHandler<H> {
-            fn startup_error(&self) -> Option<String> {
-                tracing::dispatcher::with_default(&self.dispatch, || self.inner.startup_error())
-            }
-            $(async fn $name(&self, host: HostClient, payload: $payload) {
-                self.inner.$name(host, payload)
-                    .with_subscriber(self.dispatch.clone())
-                    .await;
-            })+
-        }
-    };
-}
+#[ica_ext_sdk::async_trait]
+impl<H: PluginHandler> PluginHandler for SharedHandler<H> {
+    fn startup_error(&self) -> Option<String> {
+        tracing::dispatcher::with_default(&self.dispatch, || self.inner.startup_error())
+    }
 
-forward_callbacks! {
-    on_ready(ica_ext_sdk::HelloAck),
-    on_message(ica_ext_sdk::NewMessage),
-    on_shared_command(ica_ext_sdk::SharedCommand),
-    on_shared_system(ica_ext_sdk::NewMessage),
-    on_message_candidate(ica_ext_sdk::MessageCandidate),
-    on_connection_state(ica_ext_sdk::ConnectionState),
-    on_rooms_updated(Vec<ica_ext_sdk::Room>),
-    on_join_request(ica_ext_sdk::JoinRequest),
-    on_delete_message(ica_ext_sdk::DeleteMessage),
-    on_message_updated(ica_ext_sdk::MessageUpdated),
-    on_shutdown(ica_ext_sdk::Shutdown),
+    async fn on_ready(&self, host: HostClient, ack: ica_ext_sdk::HelloAck) {
+        self.inner
+            .on_ready(host, ack)
+            .with_subscriber(self.dispatch.clone())
+            .await;
+    }
+
+    async fn on_event(&self, host: HostClient, event: ica_ext_sdk::Event) {
+        self.inner
+            .on_event(host, event)
+            .with_subscriber(self.dispatch.clone())
+            .await;
+    }
+
+    async fn on_shutdown(&self, host: HostClient, shutdown: ica_ext_sdk::Shutdown) {
+        self.inner
+            .on_shutdown(host, shutdown)
+            .with_subscriber(self.dispatch.clone())
+            .await;
+    }
 }
 
 #[cfg(test)]

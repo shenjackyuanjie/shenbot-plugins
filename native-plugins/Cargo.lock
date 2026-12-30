@@ -585,6 +585,9 @@ name = "ext-common"
 version = "0.1.0"
 dependencies = [
  "ica-ext-sdk",
+ "serde_json",
+ "shenctl",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -959,10 +962,9 @@ dependencies = [
 
 [[package]]
 name = "ica-ext-sdk"
-version = "0.9.8"
+version = "0.10.0"
 dependencies = [
  "async-trait",
- "fs2",
  "serde",
  "serde_json",
  "tokio",
@@ -1612,21 +1614,19 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugin-host"
-version = "0.1.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
- "futures-util",
  "ica-ext-sdk",
  "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "shen-engine",
+ "shen-runtime",
  "tokio",
  "toml",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -2284,8 +2284,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shen-runtime"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "ica-ext-sdk",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "shenctl"
-version = "0.1.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2293,6 +2304,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

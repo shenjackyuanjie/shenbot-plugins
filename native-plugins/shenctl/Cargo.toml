@@ -1,11 +1,12 @@
 [package]
 name = "shenctl"
-version = "0.1.0"
+version = "0.10.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
 [dependencies]
+tokio = { version = "1", features = ["process", "time"] }
 anyhow.workspace = true
 clap.workspace = true
 fs2 = "0.4"

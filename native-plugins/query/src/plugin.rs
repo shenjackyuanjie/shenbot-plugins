@@ -16,11 +16,7 @@ use reqwest::Client;
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 
-const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
-    command: "/query",
-    package: env!("CARGO_PKG_NAME"),
-    workspace: ".",
-};
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/query");
 
 #[derive(Parser, Debug)]
 #[command(

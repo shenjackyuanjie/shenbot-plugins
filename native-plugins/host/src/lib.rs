@@ -4,7 +4,7 @@ mod config;
 #[path = "../../bootstrap/src/elf.rs"]
 mod elf;
 mod loader;
-mod manager;
+
 use anyhow::{Context, Result};
 use clap::Parser;
 use engine::tokio;
@@ -50,8 +50,13 @@ fn start() -> Result<()> {
         .worker_threads(cli.workers.into())
         .thread_name("plugin-shared")
         .build()?;
-    let result =
-        rt.block_on(async { ica_ext_sdk::run(manifest, manager::Manager::new(cfg.plugins)).await });
+    let result = rt.block_on(async {
+        ica_ext_sdk::run(
+            manifest,
+            shen_runtime::Manager::new(cfg.plugins.into_iter().map(loader::register).collect()),
+        )
+        .await
+    });
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     result.context("共享宿主会话退出")
 }

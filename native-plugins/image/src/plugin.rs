@@ -25,11 +25,7 @@ use tokio::{
 };
 use tracing::instrument::WithSubscriber;
 
-const UPGRADE: ica_ext_sdk::utils::CargoUpgrade = ica_ext_sdk::utils::CargoUpgrade {
-    command: commands::COMMAND,
-    package: env!("CARGO_PKG_NAME"),
-    workspace: ".",
-};
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND);
 
 #[derive(Parser, Debug)]
 #[command(name = "image-ext", about = "ICA 外部插件：多后端绘图")]
