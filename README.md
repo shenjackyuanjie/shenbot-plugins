@@ -34,7 +34,7 @@
 
 ## 原生外部插件（`native-plugins/`）
 
-配合 shenbot 0.9.8+ 外部进程插件体系，本仓库维护 `native-plugins/` Rust workspace（公共日志桥接库 `ext-common`，全部使用宿主结构化 Log API）：
+配合 shenbot 0.10 的 `ica-ext-sdk` 和 `shen-runtime`，本仓库维护 `native-plugins/` Rust workspace（公共日志桥接库 `ext-common`，全部使用宿主结构化 Log API）：
 
 | 二进制 | 插件 ID | 替代的旧 Python 插件 | 清单模板 | 热切模式 |
 | --- | --- | --- | --- | --- |
@@ -44,7 +44,7 @@
 | `admin-ext` | `admin` | [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable)、[sign.py_disable](plugins/sign.py_disable) | [admin.plugins.toml](docs/examples/admin.plugins.toml) | `serial` |
 | `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)（原 `hm_market.py` 已移除） | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
 
-构建方式：
+独立模式构建方式（共享模式请使用 [shenctl](docs/shared-host.md)）：
 
 ```powershell
 cargo build --release --manifest-path native-plugins/Cargo.toml
@@ -52,12 +52,12 @@ cargo build --release --manifest-path native-plugins/Cargo.toml
 
 ### 管理员升级原生插件
 
-五个插件共用 `ica-ext-sdk::utils::CargoUpgrade`，以插件 ID 为命令名：`/admin upgrade`、`/query upgrade`、`/noticer upgrade`、`/codex upgrade`、`/image upgrade`。`/sr` 与 `/hm` 属于同一个 `query`，签到与群管属于 `admin`。
+六个插件共用 `ext_common::upgrade!`，以插件 ID 为命令名：`/admin upgrade`、`/query upgrade`、`/noticer upgrade`、`/codex upgrade`、`/image upgrade`、`/namer upgrade`。`/sr` 与 `/hm` 属于同一个 `query`，签到与群管属于 `admin`。
 
-- `/image upgrade` 从本地源码构建 `image-ext`，成功后请求宿主热重载该插件。`/image upgrade git` 先检查已跟踪文件干净，再对 `ica-plugin` 当前分支执行 `git pull --ff-only --no-rebase`。其他四个前缀相同。
-- Git 模式更新的是共享仓库，但只构建并重载指定插件，不更新相邻的 `ica-bot`；首次编译请先将相邻 SDK 更新到含 `CargoUpgrade` 的版本。构建失败不重载，不自动回滚已拉取的代码。仅重载现有二进制请用 `/bot-reload-<宿主编号> <插件ID>`。
-- 限宿主管理员直接发送，引用消息和机器人自发消息不会触发。遵循宿主房间限制，`codex` 和 `image` 还要求在各自白名单群内使用。五个进程共用构建锁，冲突时稍后再试。宿主受理不代表新版启动成功，使用 `/bot-ls` 核对。
-- 确保源码与上游可信，Bot 可以非交互地运行 Git 和 Cargo。清单中 `allow_self_reload = true` 才能自行重载，修改清单后需重启宿主。`admin` 的 `working_dir` 为 `ica-plugin` 根目录，另外四个为 `native-plugins`，`binary` 应指向对应的 `native-plugins/target/release` 产物。
+- `/image upgrade` 从本地源码构建 `image-ext`，成功后请求宿主热重载该插件。`/image upgrade git` 先检查已跟踪文件干净，再对 `ica-plugin` 当前分支执行 `git pull --ff-only --no-rebase`。其他五个前缀相同。
+- Git 模式更新的是共享仓库，但只发布并重载指定插件，不更新相邻的 `ica-bot`；首次编译请先将相邻 Bot 仓库同步到 0.10 分支。构建失败不重载，不自动回滚已拉取的代码。仅重载现有二进制请用 `/bot-reload-<宿主编号> <插件ID>`。
+- 限宿主管理员直接发送，引用消息和机器人自发消息不会触发。遵循宿主房间限制，`codex` 和 `image` 还要求在各自白名单群内使用。六个插件共用工作区升级锁，冲突时稍后再试。宿主受理不代表新版启动成功，使用 `/bot-ls` 核对。
+- 确保源码与上游可信，Bot 可以非交互地运行 Git 和 Cargo。清单中 `allow_self_reload = true` 才能自行重载，修改清单后需重启宿主。独立模式的 `admin` 使用 `ica-plugin` 根目录，其他五个使用 `native-plugins`，`binary` 指向 `native-plugins/target/release` 下的独立程序。共享模式统一使用 `native-plugins`，根 `binary` 指向发布目录的 `plugin-host[.exe]`。
 
 ## 插件文档
 

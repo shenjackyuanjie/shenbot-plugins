@@ -2,6 +2,12 @@
 
 适用范围：Windows 10+ (MSVC) 或 glibc Linux (x86_64 GNU 实测)，可信的同工具链插件及 Socket.IO + oicq Bridge。使用同一功能分支的 `ica-bot` 和 `ica-plugin`，两仓库并排。无需改电脑的全局 PATH，不要单独复制旧程序目录的 DLL。
 
+## 从 0.9 切换到 0.10
+
+两仓并排检出 `feat/0.10`。`ica-bot/crates/shen-runtime` 提供实例管理器，插件仓库的宿主读取清单并注册工厂，不再维护另一套分发逻辑。ext v1 未变，但 Rust 接口和公共构建产物已变。
+
+先在新发布目录整组构建并验收，再排空旧宿主，迁移清单与业务配置，切换 Bot 及根 unit。保留旧发布目录供整组回退；不要对 0.9 目录执行单库升级。真实共享库必须在同一个插件工作区闭包构建，不能拿 Bot 工作区的静态编译产物替换。
+
 ## 构建与验证
 
 在目标平台原生编译。以 Ubuntu 为例，准备 Rust、`build-essential pkg-config libssl-dev`，运行验收还需 Python 3.10+；编译 Bot 需要对应的 Python 开发库（`python3-dev`）。不要混用两平台的发布目录。推荐放在允许执行且仅部署用户可写的本地文件系统。
@@ -29,8 +35,8 @@ Windows 可将 `python3` 换为 `python`。指定其他发布目录用 `--output
 ## 更新与退场
 
 - `plugin-host[.exe]` 是独立引导器，影子启动后按 `--config` 定位发布目录。Windows 加载 `shen_host.dll` 与 `shen_engine.dll`；Linux 加载 `libshen_host.so` 与 `libshen_engine.so`，通过 `$ORIGIN` 和 `$ORIGIN/..` 解析依赖。不需要全局设置 `LD_LIBRARY_PATH`，避免通过它引入其他版本。Linux 业务库（如 `query.so`）及摘要（`query.so.json`）须与清单同目录。验收脚本会核查 `/proc/<pid>/maps` 中宿主、引擎和 Rust 标准库各只有一份。
-- 只发布业务实现：`target/dist/shenctl build query`（Windows 用 `target/dist/shenctl.exe`），然后重载 `query`。即使只指定一个插件 也按相同包集合构建以保持共同依赖一致，仅发布目标动态库和摘要侧车。DS Monitor 更新需另给 `--monitor-source`。公共产物、编译器、共享 SDK 或构建特性改变后，请在新目录整组准备并停机替换。发布采用逐文件原子替换，并非整组事务；已有 `shared.toml` 不会覆盖。切换可选监测插件或工具链时使用空发布目录，避免遗留旧文件。
-- 原有 `<命令> upgrade [git]` 对共享子插件默认关闭，需可信工作区、管理员身份和该子项显式 `allow_self_reload = true`。执行时以 `native-plugins` 为当前工作目录、使用默认文件名和目录布局；SDK 只调用清单同目录下的 `shenctl`。首次从旧部署升级需先整组发布。根 `allow_self_reload` 与此分开。DS Monitor 不提供自动构建和 `--publish`；需要周期监测时会派生原来的 watch 工作进程，其他引擎也可能临时启动进程。
+- 只发布业务实现：`target/dist/shenctl build query`（Windows 用 `target/dist/shenctl.exe`），然后重载 `query`。即使只指定一个插件也按相同包集合构建以保持共同依赖一致，仅发布目标动态库和摘要侧车。DS Monitor 更新需另给 `--monitor-source`。公共产物、编译器、共享 SDK 或构建特性改变后，请在新目录整组准备并停机替换。发布采用逐文件原子替换，并非整组事务；已有 `shared.toml` 不会覆盖。切换可选监测插件或工具链时使用空发布目录，避免遗留旧文件。
+- 原有 `<命令> upgrade [git]` 对共享子插件默认关闭，需可信工作区、管理员身份和该子项显式 `allow_self_reload = true`。执行时以 `native-plugins` 为当前工作目录、使用默认文件名和目录布局；升级工具只调用清单同目录下的 `shenctl`。首次从旧部署升级需先整组发布。根 `allow_self_reload` 与此分开。DS Monitor 不提供自动构建和 `--publish`；需要周期监测时会派生原来的 watch 工作进程，其他引擎也可能临时启动进程。
 - 群管、Noticer、监测只允许串行退场。并行模式先等新实例就绪再换路由；串行失败时用旧映射重新创建实例，不保证持久化副作用回滚。停止接单后排空事件，超时取消后要等任务和关闭钩子确实结束，不能确认时隔离该单元直到宿主重启。回执不明不自动重发。
 - **逻辑卸载，不执行 `FreeLibrary` 或 `dlclose`**。每个新摘要使用独立 `.loaded` 副本，已加载的相同摘要复用映射。进程内最多保留 128 个不同映射，达到上限时拒绝新映射；排空并重启共享进程后再清理旧影子目录。进程重启不自动迁移内存状态。清单摘要只能识别误混，不是签名或沙箱；所有插件必须可信。
 

@@ -1,5 +1,11 @@
 # 插件市场更新日志
 
+## 2026-12-30 适配 shenbot 0.10
+
+- 共用 Bot 仓库的 `shen-runtime` 管理共享插件。宿主仍负责清单和 DLL/SO 工厂，旧管理器已移除；系统消息、授权、回退和独立 stdio 保持原行为。
+- 六个原生插件使用 `ext_common::upgrade!`，构建策略和 Git 快进迁入 `shenctl`。Noticer 定时清理由实例作用域取消，服务和发送队列仍显式排空。
+- 升级时同时检出两仓 0.10 代码并在新目录整组构建，不能单独替换旧引擎或业务库。详见 [部署步骤](docs/shared-host.md)。
+
 ## 2026-12-30 Linux 共享宿主
 
 - 支持 glibc Linux 的同工具链动态链接、按摘要换代及旧映射保留。Windows 和 Linux 使用相同的 `shenctl` 和离线验收入口；详见 [发布与回退](docs/shared-host.md)。
