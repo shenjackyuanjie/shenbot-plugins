@@ -129,6 +129,9 @@ fn default_dsh_dir() -> PathBuf {
 }
 
 fn user_home_dir() -> Option<PathBuf> {
+    if cfg!(unix) {
+        return std::env::home_dir().filter(|p| !p.as_os_str().is_empty());
+    }
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .filter(|v| !v.is_empty())
@@ -136,19 +139,12 @@ fn user_home_dir() -> Option<PathBuf> {
 }
 
 fn expand_env_and_tilde(raw: &str) -> PathBuf {
-    let mut expanded = raw.to_owned();
-    if (expanded.starts_with("~/") || expanded.starts_with("~\\") || expanded == "~")
+    if (raw.starts_with("~/") || raw.starts_with("~\\") || raw == "~")
         && let Some(home) = user_home_dir()
     {
-        let tail = expanded.strip_prefix('~').unwrap_or("");
-        let tail = tail.trim_start_matches(['/', '\\']);
-        expanded = if tail.is_empty() {
-            home.to_string_lossy().into_owned()
-        } else {
-            home.join(tail).to_string_lossy().into_owned()
-        };
+        return home.join(raw[1..].trim_start_matches(['/', '\\']));
     }
-    PathBuf::from(expanded)
+    PathBuf::from(raw)
 }
 
 #[cfg(test)]

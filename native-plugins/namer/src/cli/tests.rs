@@ -1,5 +1,26 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn tswn_skips_non_executable_debug_artifact() -> anyhow::Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let repo = tempfile::tempdir()?;
+    let debug = repo.path().join("target/debug/tswn-cli");
+    let release = repo.path().join("target/release/tswn-cli");
+    for file in [&debug, &release] {
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, [])?;
+    }
+    fs::set_permissions(&release, fs::Permissions::from_mode(0o700))?;
+    let cfg = Settings {
+        tswn_cli_path: repo.path().to_str().unwrap().to_owned(),
+        ..Settings::default()
+    };
+    assert_eq!(engine::tswn_path(&cfg), Some(release));
+    Ok(())
+}
+
 #[test]
 fn pf_keeps_repeated_names_separate_and_rejects_a_partial_cycle() {
     let raw = "A+B pp:1\nA+B pd:22\nA+B qp:3\nA+B qd:4\nA+B sum:30\n\nA+B pp:3\nA+B pd:2\nA+B qp:4\nA+B qd:1\nA+B sum:10";

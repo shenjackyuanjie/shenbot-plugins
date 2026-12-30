@@ -2738,7 +2738,7 @@ mod tests {
             captured
         });
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let base_url = format!("http://{addr}");
 
         let replies = super::execute_action(

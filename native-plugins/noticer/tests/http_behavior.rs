@@ -676,7 +676,7 @@ async fn queue_backpressure_and_graceful_shutdown_release_port() {
             .unwrap();
     });
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let base = format!("http://{addr}");
 
     // 旧版免鉴权 /send：容量为 1；第 1 个在途阻塞，第 2 个排队，第 3 个立返 503。

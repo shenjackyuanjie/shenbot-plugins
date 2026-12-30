@@ -215,7 +215,7 @@ pub(super) async fn execute(cfg: &Settings, cmd: &str, input: &str) -> Result<St
     }
     let Some(engine) = Engine::tswn(cfg).await else {
         let msg = if diy {
-            "错误: 未找到 tswn-cli, 无法导出 +ol\n请在 namer 配置里把 tswn_cli_path 指到 tswn-cli 的 exe 或仓库根目录"
+            "错误: 未找到 tswn-cli, 无法导出 +ol\n请在 namer 配置里把 tswn_cli_path 指到 tswn-cli 的可执行文件或仓库根目录"
         } else if teammate.is_some() {
             "队友评计算失败: 未找到 tswn-cli"
         } else {

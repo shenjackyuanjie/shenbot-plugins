@@ -14,6 +14,10 @@ use uuid::Uuid;
 
 const TOKEN: &str = "smoke-token";
 
+fn local_client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
 fn reserve_free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
@@ -117,7 +121,7 @@ description = "测试提醒群"
         .enable_all()
         .build()
         .unwrap();
-    let client = reqwest::Client::new();
+    let client = local_client();
     let base = format!("http://127.0.0.1:{port}");
     rt.block_on(async {
         let mut ready = false;
@@ -144,7 +148,7 @@ description = "测试提醒群"
             .build()
             .unwrap();
         rt.block_on(async {
-            let resp = reqwest::Client::new()
+            let resp = local_client()
                 .post(send_url)
                 .header("Authorization", format!("Bearer {TOKEN}"))
                 .json(&json!({"room": "notice", "message": "hello from smoke"}))
@@ -214,7 +218,7 @@ description = "测试提醒群"
             .build()
             .unwrap();
         rt.block_on(async {
-            let resp = reqwest::Client::new()
+            let resp = local_client()
                 .post(ask_url)
                 .header("Authorization", format!("Bearer {TOKEN}"))
                 .json(&json!({"room": "notice", "message": "确认发布?", "timeout_seconds": 30}))

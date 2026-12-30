@@ -17,6 +17,8 @@ fn codex_ext_handles_handshake_help_whitelist_and_shutdown() {
     std::fs::write(&cfg_path, "[main]\nallowed_groups = [123456]\n").unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_codex-ext"))
+        // 握手后会启动额度轮询，测试即使延迟也不能读取宿主登录信息。
+        .env("DSH_HOME", &dir)
         .arg("--config")
         .arg(&cfg_path)
         .stdin(Stdio::piped())

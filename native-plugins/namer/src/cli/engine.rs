@@ -23,6 +23,22 @@ const PAIR_ROUNDS: u32 = 1000;
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
+fn executable(path: &Path) -> Option<PathBuf> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    // JS 引擎启动时会切换子进程工作目录，先固定相对 PATH 命中的程序。
+    std::path::absolute(path).ok()
+}
+
 fn in_path(name: &str) -> Option<PathBuf> {
     let suffix = env::consts::EXE_SUFFIX;
     let file = if name.to_ascii_lowercase().ends_with(suffix) {
@@ -30,14 +46,12 @@ fn in_path(name: &str) -> Option<PathBuf> {
     } else {
         format!("{name}{suffix}")
     };
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| dir.join(&file))
-        .find(|path| path.is_file())
+    env::split_paths(&env::var_os("PATH")?).find_map(|dir| executable(&dir.join(&file)))
 }
 
 fn tswn_candidate(path: &Path) -> Option<PathBuf> {
-    if path.is_file() {
-        return Some(path.to_owned());
+    if let Some(file) = executable(path) {
+        return Some(file);
     }
     let root = if path.ends_with("crates/tswn_core") {
         path.parent()?.parent()?
@@ -47,8 +61,7 @@ fn tswn_candidate(path: &Path) -> Option<PathBuf> {
     let file = format!("tswn-cli{}", env::consts::EXE_SUFFIX);
     ["target/debug", "target/release"]
         .into_iter()
-        .map(|dir| root.join(dir).join(&file))
-        .find(|p| p.is_file())
+        .find_map(|dir| executable(&root.join(dir).join(&file)))
 }
 
 pub(super) fn tswn_path(cfg: &Settings) -> Option<PathBuf> {
