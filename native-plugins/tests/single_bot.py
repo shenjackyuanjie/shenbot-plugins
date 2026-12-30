@@ -156,6 +156,77 @@ class Bridge:
         self.c.close()
 
 
+PROBE = """from shenbot_api import PluginManifest
+PLUGIN_MANIFEST = PluginManifest("probe", "probe", "fixture")
+previous = None
+
+def on_ica_message(msg, client):
+    global previous
+    if msg.content == "/probe":
+        assert [room.room_id for room in client.status.rooms] == [-41]
+        assert not client.send_message(client.new_message(-99, "blocked"))
+        assert not client.delete_msg_raw(-99, "blocked")
+        try:
+            client.get_group_members(-99)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("disallowed room")
+        members = client.get_group_members(-41)
+        assert [g["group_id"] for g in client.get_groups()] == [41]
+        assert [item.id for item in client.search_messages(0, "test")] == ["visible"]
+        assert any(item.id == "visible" for item in client.get_loaded_messages(-41))
+        previous = client
+        client.send_message(msg.reply_with(members[0].nickname))
+    elif msg.content == "/reconnected":
+        assert not client.status.rooms
+        assert not previous.status.rooms
+        try:
+            previous.get_loaded_messages(-41)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("stale cache access")
+        assert not previous.send_message(msg.reply_with("stale"))
+        client.send_message(msg.reply_with("fresh"))
+"""
+
+
+def check_services(c):
+    def room(number):
+        return {
+            "roomId": number,
+            "roomName": "fixture",
+            "index": 0,
+            "lastMessage": {},
+            "unreadCount": 0,
+            "priority": 3,
+            "utime": 1,
+        }
+
+    c.emit("setAllRooms", [room(-41), room(-99)])
+    c.msg("probe", -41, "/probe")
+
+    # 被拒的发送、撤回、成员查询均不能抵达 Bridge；按实际 ACK 顺序核对。
+    def answer(event, items):
+        frame = c.recv()
+        match = re.fullmatch(rb"42([0-9]+)(\[.*\])", frame)
+        assert match and json.loads(match[2]) == event, frame[:90]
+        c.send("43" + match[1].decode() + json.dumps([items]))
+
+    answer(["getGroupMembers", 41], [{"user_id": 20, "nickname": "member"}])
+    answer(["getGroups"], [{"group_id": 41}, {"group_id": 99}])
+    answer(
+        ["searchMessages", 0, "test", 0, None, None, None],
+        [
+            {"_id": "visible", "roomId": -41},
+            {"_id": "blocked", "roomId": -99},
+        ],
+    )
+    result = c.take()
+    assert result["content"] == "member" and result["replyMessage"]["_id"] == "probe"
+
+
 def verify(p, s, td, suffix):
     c = Bridge(s)
     time.sleep(0.25)
@@ -170,6 +241,10 @@ def verify(p, s, td, suffix):
         for key in (
             "builtin.status",
             "builtin.cache",
+            "builtin.room",
+            "builtin.message",
+            "builtin.permission",
+            "probe",
             "builtin.admin",
             "query",
             "namer",
@@ -194,6 +269,7 @@ def verify(p, s, td, suffix):
             name in maps for name in ("/query-", "/namer-", "/admin-", "libshen_engine")
         )
     print("内置管理防自锁、停用与恢复通过")
+    check_services(c)
     for gen in range(2):
         pending = {
             "q": (-41, "/sr help", "SimpleRockets"),
@@ -226,6 +302,9 @@ def verify(p, s, td, suffix):
         c.drop("close")
         c = Bridge(s)
         time.sleep(0.2)
+        c.emit("updateRoom", {"roomId": -41, "unreadCount": 1})
+        assert ask("/reconnected") == "fresh"
+    print("Python 成员查询、权限拒绝、重连代次与房间隔离通过")
     assert not c.drain(0.2)
     print("并发回包、串行重载、损坏拒绝与服务换代、重连后继续服务通过")
     c.drop("close")
@@ -257,12 +336,16 @@ def run(dist, td, s):
     (td / "namer.toml").write_text("[main]\ntelemetry=false\n")
     for name in ("sr_info", "hm_market"):
         (td / f"{name}.toml").write_text('[main]\napi_url="offline://disabled"\n')
+    (td / "plugins").mkdir()
+    (td / "config").mkdir()
+    (td / "plugins/probe.py").write_text(PROBE, encoding="utf-8")
     port = s.getsockname()[1]
     (td / "fixture.toml").write_text(
         "\n".join(
             [
                 "enable_ica=true",
-                "enable_py=false",
+                "enable_py=true",
+                "[py]",
                 "[ica]",
                 f'host="http://127.0.0.1:{port}"',
                 'private_key="' + os.urandom(32).hex() + '"',
