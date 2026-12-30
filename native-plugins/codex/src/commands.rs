@@ -1,3 +1,5 @@
+use ica_ext_sdk::commands::{Command, CommandRegistry};
+
 use crate::quota::POLL_SECONDS;
 
 pub const COMMAND: &str = "/codex";
@@ -17,24 +19,32 @@ pub fn help_text() -> String {
     )
 }
 
+#[derive(Clone, Copy)]
 pub enum ParsedCommand {
     Help,
     Check,
     ImageMoved,
 }
 
+pub(crate) const COMMANDS: CommandRegistry<ParsedCommand> = CommandRegistry::new(&[
+    Command::new(COMMAND, ParsedCommand::Help).aliases(&["/codex help"]),
+    Command::new("/codex check", ParsedCommand::Check),
+    Command::new("/codex image", ParsedCommand::ImageMoved).aliases(&[
+        "/codex direct",
+        "/codex confirm",
+        "/codex cancel",
+        "/codex status",
+        "/codex attach",
+        "/codex set",
+        "/codex retry",
+    ]),
+]);
+
 pub fn parse_command(content: &str) -> Option<ParsedCommand> {
-    let mut tokens = content.split_whitespace();
-    if tokens.next()? != COMMAND {
-        return None;
-    }
-    match tokens.next() {
-        None => Some(ParsedCommand::Help),
-        Some("help") if tokens.next().is_none() => Some(ParsedCommand::Help),
-        Some("check") if tokens.next().is_none() => Some(ParsedCommand::Check),
-        Some("image" | "direct" | "confirm" | "cancel" | "status" | "attach" | "set" | "retry") => {
-            Some(ParsedCommand::ImageMoved)
-        }
+    let hit = COMMANDS.resolve(content.trim_start())?;
+    match hit.action {
+        ParsedCommand::ImageMoved => Some(hit.action),
+        _ if hit.rest.trim().is_empty() => Some(hit.action),
         _ => None,
     }
 }

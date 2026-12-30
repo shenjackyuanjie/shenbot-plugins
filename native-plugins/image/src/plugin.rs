@@ -276,7 +276,7 @@ pub fn build_plugin(
         name: "多后端绘图".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         subscribe: Subscribe {
-            commands: vec![commands::COMMAND.into()],
+            commands: commands::COMMANDS.commands(),
             connection_events: true,
             ..Subscribe::default()
         },

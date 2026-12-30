@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use ica_ext_sdk::commands::{Command, CommandMatch, CommandRegistry};
+
 use crate::config::ImageFamily;
 use crate::image_service::{IMAGE_BACKGROUNDS, IMAGE_QUALITIES};
 
@@ -180,53 +182,74 @@ pub enum ImageCommand {
     },
 }
 
-pub fn parse_command(content: &str) -> Option<Result<ImageCommand, String>> {
-    let mut tokens = content.split_whitespace();
-    if tokens.next()? != COMMAND {
-        return None;
-    }
-    Some(parse_image(&tokens.collect::<Vec<_>>()))
+#[derive(Clone, Copy)]
+pub(crate) enum Action {
+    HelpShort,
+    HelpDetailed,
+    Switch(bool),
+    Retry,
+    Task(fn(Option<String>) -> ImageCommand),
+    Set,
+    Create(ImageFamily),
 }
 
-fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
-    if parts.is_empty() {
-        return Ok(ImageCommand::HelpShort);
-    }
-    if parts == ["help"] {
-        return Ok(ImageCommand::HelpDetailed);
-    }
-    let action = parts[0];
-    match action {
-        "on" | "off" if parts.len() == 1 => Ok(ImageCommand::Switch(action == "on")),
-        "on" | "off" => Err("用法：/image on 或 /image off".into()),
-        "retry" => {
-            if parts.len() != 2 || parts[1].len() != 8 {
+pub(crate) const COMMANDS: CommandRegistry<Action> = CommandRegistry::new(&[
+    Command::new(COMMAND, Action::HelpShort),
+    Command::new("/image help", Action::HelpDetailed),
+    Command::new("/image on", Action::Switch(true)),
+    Command::new("/image off", Action::Switch(false)),
+    Command::new("/image retry", Action::Retry),
+    Command::new(
+        "/image confirm",
+        Action::Task(|prefix| ImageCommand::Confirm { prefix }),
+    ),
+    Command::new(
+        "/image cancel",
+        Action::Task(|prefix| ImageCommand::Cancel { prefix }),
+    ),
+    Command::new(
+        "/image status",
+        Action::Task(|prefix| ImageCommand::Status { prefix }),
+    ),
+    Command::new(
+        "/image attach",
+        Action::Task(|prefix| ImageCommand::Attach { prefix }),
+    ),
+    Command::new("/image set", Action::Set),
+    Command::new("/image gpt", Action::Create(ImageFamily::Gpt)),
+    Command::new("/image nano", Action::Create(ImageFamily::Gemini)).aliases(&["/image gemini"]),
+]);
+
+pub fn parse_command(content: &str) -> Option<Result<ImageCommand, String>> {
+    COMMANDS.resolve(content.trim_start()).map(parse_image)
+}
+
+fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
+    let args = hit.rest.split_whitespace().collect::<Vec<_>>();
+    match hit.action {
+        Action::HelpShort if args.is_empty() => Ok(ImageCommand::HelpShort),
+        Action::HelpDetailed if args.is_empty() => Ok(ImageCommand::HelpDetailed),
+        Action::HelpShort | Action::HelpDetailed => Err(IMAGE_HELP.into()),
+        Action::Switch(enabled) if args.is_empty() => Ok(ImageCommand::Switch(enabled)),
+        Action::Switch(_) => Err("用法：/image on 或 /image off".into()),
+        Action::Retry => {
+            if args.len() != 1 || args[0].len() != 8 {
                 return Err("用法：/image retry <8 位任务编号>（会再次消耗额度）".into());
             }
             Ok(ImageCommand::Retry {
-                prefix: parts[1].to_owned(),
+                prefix: args[0].to_owned(),
             })
         }
-        "confirm" | "cancel" | "status" | "attach" => {
-            let prefix = if parts.len() == 1 {
-                None
-            } else if parts.len() == 2 && parts[1].len() == 8 {
-                Some(parts[1].to_owned())
-            } else {
-                return Err(format!(
-                    "用法：/image {action} [8 位任务编号]；只剩一个待确认任务时可省略编号。"
-                ));
-            };
-            let cmd = match action {
-                "confirm" => ImageCommand::Confirm { prefix },
-                "cancel" => ImageCommand::Cancel { prefix },
-                "status" => ImageCommand::Status { prefix },
-                _ => ImageCommand::Attach { prefix },
-            };
-            Ok(cmd)
-        }
-        "set" => {
-            let mut rest_tokens = &parts[1..];
+        Action::Task(build) => match args.as_slice() {
+            [] => Ok(build(None)),
+            [prefix] if prefix.len() == 8 => Ok(build(Some((*prefix).to_owned()))),
+            _ => Err(format!(
+                "用法：{} [8 位任务编号]；只剩一个待确认任务时可省略编号。",
+                hit.matched
+            )),
+        },
+        Action::Set => {
+            let mut rest_tokens = args.as_slice();
             let mut prefix = None;
             if let Some(&first) = rest_tokens.first()
                 && first.len() == 8
@@ -237,30 +260,20 @@ fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
                 prefix = Some(first.to_owned());
                 rest_tokens = &rest_tokens[1..];
             }
-            match split_image_options(rest_tokens) {
-                Err(err) => Err(err),
-                Ok((options, rest)) => {
-                    if !rest.is_empty() || options.is_empty() {
-                        Err(
-                            "请至少指定一个要调整的参数：--size / --quality / --background / --model / --max / --res / --thinking".into(),
-                        )
-                    } else {
-                        Ok(ImageCommand::Set { prefix, options })
-                    }
-                }
+            let (options, rest) = split_image_options(rest_tokens)?;
+            if !rest.is_empty() || options.is_empty() {
+                return Err("请至少指定一个要调整的参数：--size / --quality / --background / --model / --max / --res / --thinking".into());
             }
+            Ok(ImageCommand::Set { prefix, options })
         }
-
-        "gpt" | "nano" | "gemini" => {
-            let family = if action == "gpt" {
-                ImageFamily::Gpt
-            } else {
-                ImageFamily::Gemini
+        Action::Create(family) => {
+            let (direct, tokens) = match args.as_slice() {
+                ["direct", rest @ ..] => (true, rest),
+                rest => (false, rest),
             };
-            let direct = parts.get(1) == Some(&"direct");
-            let (options, prompt) = split_image_options(&parts[if direct { 2 } else { 1 }..])?;
+            let (options, prompt) = split_image_options(tokens)?;
             if prompt.is_empty() {
-                return Err(format!("用法：/image {action} [direct] <图片描述>"));
+                return Err(format!("用法：{} [direct] <图片描述>", hit.matched));
             }
             Ok(ImageCommand::Create {
                 family,
@@ -269,7 +282,6 @@ fn parse_image(parts: &[&str]) -> Result<ImageCommand, String> {
                 options,
             })
         }
-        _ => Err(IMAGE_HELP.into()),
     }
 }
 
