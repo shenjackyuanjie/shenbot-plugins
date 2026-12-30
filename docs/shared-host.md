@@ -4,14 +4,15 @@
 
 ## 构建与验证
 
-在 `native-plugins` 执行，使用 PowerShell 7。默认构建 Admin、Query、Noticer、Codex、Image、Namer 六个业务 DLL；若需要 DS Monitor，明确提供经过校验的外部源码。`-Offline` 要求依赖已缓存。
+在 `native-plugins` 目录执行。默认发布 Admin、Query、Noticer、Codex、Image、Namer 六个业务插件；DS Monitor 需要另给已审核的源码（也可设置 `DS_MONITOR_SOURCE`）。无需安装 PowerShell。首次构建会在发布目录生成 `shenctl`，旧脚本仅转发参数。
 
-```powershell
-pwsh -NoProfile -File ./build-shared.ps1
-# 或额外构建第七个 DLL，不会自动升级监测 worker：
-pwsh -NoProfile -File ./build-shared.ps1 -MonitorSource $sourceRoot
+```text
+cargo run --locked -p shenctl -- build
+cargo run --locked -p shenctl -- build --monitor-source <web_craw源码目录>
 python -X utf8 -B tests/shared_stdio.py --dist target/dist --all
 ```
+
+指定其他发布目录用 `--output-dir <目录>`。依赖已缓存时可执行 `cargo run --locked --offline -p shenctl -- build --offline`（前者用于编译工具，后者用于编译业务组）。
 
 离线验证使用独立临时配置和模拟回执。检查同进程握手、同一请求编号空间、反序回执、系统消息、独立管理、端口重绑、监测单写锁、被损坏的产物和正常退出。不发到真实账号，不启动真实监测工作。若启用了监测构建，务必阅读 [版本约束和 GPL 许可](ds-monitor-shared.md)。
 
@@ -26,8 +27,8 @@ python -X utf8 -B tests/shared_stdio.py --dist target/dist --all
 ## 更新与退场
 
 - 共享引擎 `shen_engine.dll` 与根 `shen_host.dll` 常驻。`plugin-host.exe` 是静态引导器：被复制到影子目录后，仍从 `--config` 所在目录解析常驻库和工具链标准库。在同一 Cargo 特性闭包下构建共享组；`cargo test` 的静态模式不代替实际 DLL 验收。
-- 只发布业务实现：`pwsh -NoProfile -File ./build-shared.ps1 -Only query`，然后重载 `query`。即使使用 `-Only` 也按相同包集合构建以保持共同依赖一致，仅发布目标 DLL 和摘要侧车。DS Monitor 更新需另给 `-MonitorSource`。公共产物、编译器、共享 SDK 或构建特性改变后，请在新目录整组准备并停机替换。
-- 原有 `<命令> upgrade [git]` 对共享子插件默认关闭，需可信工作区、管理员身份和该子项显式 `allow_self_reload = true`。执行时以 `native-plugins` 为当前工作目录、使用默认文件名和目录布局。根 `allow_self_reload` 与此分开。DS Monitor 不提供自动构建和 `--publish`；需要周期监测时会派生原来的 watch 工作进程，其他引擎也可能临时启动进程。
+- 只发布业务实现：`target/dist/shenctl build query`（Windows 用 `target/dist/shenctl.exe`），然后重载 `query`。即使只指定一个插件 也按相同包集合构建以保持共同依赖一致，仅发布目标 DLL 和摘要侧车。DS Monitor 更新需另给 `--monitor-source`。公共产物、编译器、共享 SDK 或构建特性改变后，请在新目录整组准备并停机替换。
+- 原有 `<命令> upgrade [git]` 对共享子插件默认关闭，需可信工作区、管理员身份和该子项显式 `allow_self_reload = true`。执行时以 `native-plugins` 为当前工作目录、使用默认文件名和目录布局；SDK 只调用清单同目录下的 `shenctl`。首次从旧部署升级需先整组发布。根 `allow_self_reload` 与此分开。DS Monitor 不提供自动构建和 `--publish`；需要周期监测时会派生原来的 watch 工作进程，其他引擎也可能临时启动进程。
 - 群管、Noticer、监测只允许串行退场。并行模式先等新实例就绪再换路由；串行失败时用旧映射重新创建实例，不保证持久化副作用回滚。停止接单后排空事件，超时取消后要等任务和关闭钩子确实结束，不能确认时隔离该单元直到宿主重启。回执不明不自动重发。
 - **逻辑卸载，不执行 FreeLibrary**。每个新摘要使用独立 `.loaded` 副本，已加载的相同摘要复用映射。进程内最多保留 128 个不同映射，达到上限时拒绝新映射；排空并重启共享进程后再清理旧影子目录。进程重启不自动迁移内存状态。清单摘要只能识别误混，不是签名或沙箱；所有插件必须可信。
 
