@@ -1,4 +1,4 @@
-# Noticer 0.5.0 服务配置示例（复制到 plugins/noticer.plugins.toml 的 args 所指向的配置文件）。
+# 在 shared.toml 的 noticer 项通过 --config 指向本文件。
 # 旧版 [main] + [rooms] 配置仍兼容，无需立即迁移。
 
 [noticer]

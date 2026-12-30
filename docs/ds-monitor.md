@@ -1,17 +1,14 @@
 # DeepSeek 监测插件使用与维护
 
-旧 Python 插件 [ds_monitor.py](../plugins/ds_monitor.py_disable) **0.5.9** 已归档停用（`.py_disable` 不会被宿主扫描）。现行部署统一使用 Rust **ds-monitor 0.6.0+** 的 `serve-ica` 原生外部插件，见下方[原生运行](#作为原生外部插件运行)。下文 Python 时代的配置与更新说明保留作历史参考。
+0.10 使用 [监测适配器](ds-monitor-shared.md)。旧 Python 插件已归档，下文的旧维护流程仅供历史参考。
 
 抓取、分析及监测通知由 Rust 执行。变更见[更新日志](../CHANGELOG.md)。两种方式共用同一份 ds-monitor 配置、归档格式和命令语义，二选一运行，不要同时写入同一归档。
 
-## 作为原生外部插件运行
+## 0.10 部署
 
-shenbot **0.9.6** 起支持目录式外部插件：把[清单模板](examples/ds_monitor.plugins.toml)复制到宿主的插件目录并改名为 `ds_monitor.plugins.toml`，同时确保宿主主配置启用 `enable_ext = true`。文件名就是插件 ID，不要写 `id` 字段；外部插件先占用 ID，同名的 Python 脚本会被跳过；旧 Python 版已归档为 `ds_monitor.py_disable`，不会再被扫描。
+按[单进程部署](shared-host.md)整组发布并配置 `ds_monitor`。切换前暂停旧监测并确认 watch 退出，避免并发写入归档。
 
-- 清单里的 `binary` 指向 Cargo release 产物，宿主自动创建每代运行副本；Python 版时代的 `ds-monitor-copy.exe` 不再需要手工维护。
-- 命令、管理员权限、引用回复和四主题图片与 Python 版一致；`/monitor update` 改为宿主串行热切换，原监测进程排空后才启动新代。
-- 清单在宿主启动时读取；改完需要重启宿主。详细字段、路径解析和热切策略见 shenbot 的[外部插件指南](https://github.com/shenjackyuanjie/icalingua-bridge-bot/blob/main/docs/external-plugins.md)。
-- 迁移顺序：暂停旧监测并确认旧 watch 退出 → 停旧宿主 → 放好清单并启用 `enable_ext` → 启动新版宿主 → `/bot-ls` 确认显示 `[ext] ds_monitor` → `/monitor on` 恢复监测。原生插件停用并退出前不要恢复旧 watch，避免两边并发写归档。
+> 后续为旧版历史说明，不适用于 0.10 的构建和发布。
 
 ## 配置与 Windows 运行副本
 

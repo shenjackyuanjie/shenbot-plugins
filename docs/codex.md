@@ -1,6 +1,6 @@
 # Codex 订阅查询
 
-现行实现是本仓库 [native-plugins/codex](../native-plugins/codex/README.md) 中的 Rust 原生外部进程插件 `codex-ext`，原生插件清单模板见 [codex.plugins.toml](examples/codex.plugins.toml)。旧 Python 插件 `codex.py`、`codex_support` 及其测试已移除。
+现行实现是本仓库 [native-plugins/codex](../native-plugins/codex/README.md) 中的 Rust 原生插件 `codex-ext`，原生插件清单模板见 [shared.toml](examples/shared.toml)。旧 Python 插件 `codex.py`、`codex_support` 及其测试已移除。
 
 在白名单群中发送完整命令 `/codex check`，默认查询 **DSH 当前选中的 Codex 账号**；配置 `dsh_account_email` 后固定查询该邮箱对应的 DSH 账号（见下文配置）：
 
@@ -40,7 +40,7 @@ HTTP 请求拒绝重定向，避免向其他服务转发认证。支持系统和
 
 ## 配置
 
-原生插件沿用 `config/codex.toml` 的 `[main]` 结构；`plugins/codex.plugins.toml` 通过 `--config` 指向它。配置示例：
+原生插件沿用 `config/codex.toml` 的 `[main]` 结构；`shared.toml 的 codex 项` 通过 `--config` 指向它。配置示例：
 
 ```toml
 [main]

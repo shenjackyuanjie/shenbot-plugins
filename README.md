@@ -7,7 +7,7 @@
 - `plugins/*.py`：Bot 会发现并加载的 Python 插件（当前保留 `base.py`、`status.py`、`bmcl.py`、`hyp_vote.py`、`namerena.py`、`score.py`）。
 - `plugins/*.py_disable`：明确停用的插件源码；不会被 Bot 扫描。
 - `plugins/<name>/`：插件共用的辅助包或资源，不作为独立插件加载。
-- `native-plugins/`：基于 `ica-ext-sdk` 的 Rust 原生外部进程插件 Cargo workspace（包含共享宿主、六个原生业务包与可选 DS Monitor 适配器，独立 stdio 仍可用）。
+- `native-plugins/`：单进程原生 Bot、共享引擎、六个原生业务包及可选 DS Monitor 适配器。
 
 ## shenbot 0.9.6 / Socket.IO + oicq API 2.0.6
 
@@ -32,23 +32,9 @@
   `/bot-search <关键词>`、回复消息 `/bot-media`。只操作当前房间、输出限长纯文本摘要，
   不自动发送、不下载媒体、不逐条回放历史。历史首屏会触发本体未读/提及状态更新。
 
-## 原生外部插件（`native-plugins/`）
+## 0.10 单进程原生插件
 
-配合 shenbot 0.10 的 `ica-ext-sdk` 和 `shen-runtime`，本仓库维护 `native-plugins/` Rust workspace（公共日志桥接库 `ext-common`，全部使用宿主结构化 Log API）：
-
-| 二进制 | 插件 ID | 替代的旧 Python 插件 | 清单模板 | 热切模式 |
-| --- | --- | --- | --- | --- |
-| `codex-ext` | `codex` | —（旧 Python 实现已移除） | [codex.plugins.toml](docs/examples/codex.plugins.toml) | `overlap` |
-| `image-ext` | `image` | 从 `codex-ext` 拆出 | [image.plugins.toml](docs/examples/image.plugins.toml) | `overlap` |
-| `noticer-ext` | `noticer` | [noticer.py_disable](plugins/noticer.py_disable) | [noticer.plugins.toml](docs/examples/noticer.plugins.toml) | `serial` |
-| `admin-ext` | `admin` | [group_door.py_disable](plugins/group_door.py_disable)、[bridge_query.py_disable](plugins/bridge_query.py_disable)、[sign.py_disable](plugins/sign.py_disable) | [admin.plugins.toml](docs/examples/admin.plugins.toml) | `serial` |
-| `query-ext` | `query` | [sr_info.py_disable](plugins/sr_info.py_disable)（原 `hm_market.py` 已移除） | [query.plugins.toml](docs/examples/query.plugins.toml) | `overlap` |
-
-独立模式构建方式（共享模式请使用 [shenctl](docs/shared-host.md)）：
-
-```powershell
-cargo build --release --manifest-path native-plugins/Cargo.toml
-```
+在 `native-plugins` 执行 `cargo run --locked -p shenctl -- build`。管理、查询、额度、绘图、提醒、名竞和可选监测统一在 [shared.toml](docs/examples/shared.toml) 注册。只启动发布目录中的 `shenbot`，不要再启动另一份 Bot。详见[部署与回环验收](docs/shared-host.md)。
 
 ### 原生命令与状态服务
 
@@ -61,7 +47,7 @@ Admin、Codex、Image、Namer 使用 SDK 命令注册表。宿主管理员可直
 - `/image upgrade` 从本地源码构建 `image-ext`，成功后请求宿主热重载该插件。`/image upgrade git` 先检查已跟踪文件干净，再对 `ica-plugin` 当前分支执行 `git pull --ff-only --no-rebase`。其他五个前缀相同。
 - Git 模式更新的是共享仓库，但只发布并重载指定插件，不更新相邻的 `ica-bot`；首次编译请先将相邻 Bot 仓库同步到 0.10 分支。构建失败不重载，不自动回滚已拉取的代码。仅重载现有二进制请用 `/bot-reload-<宿主编号> <插件ID>`。
 - 限宿主管理员直接发送，引用消息和机器人自发消息不会触发。遵循宿主房间限制，`codex` 和 `image` 还要求在各自白名单群内使用。六个插件共用工作区升级锁，冲突时稍后再试。宿主受理不代表新版启动成功，使用 `/bot-ls` 核对。
-- 确保源码与上游可信，Bot 可以非交互地运行 Git 和 Cargo。清单中 `allow_self_reload = true` 才能自行重载，修改清单后需重启宿主。独立模式的 `admin` 使用 `ica-plugin` 根目录，其他五个使用 `native-plugins`，`binary` 指向 `native-plugins/target/release` 下的独立程序。共享模式统一使用 `native-plugins`，根 `binary` 指向发布目录的 `plugin-host[.exe]`。
+- 确保源码和上游可信；在 `native-plugins` 目录启动。只有清单中获授 `allow_self_reload = true` 的插件可以发起自升级。
 
 ## 插件文档
 
@@ -69,9 +55,9 @@ Admin、Codex、Image、Namer 使用 SDK 命令注册表。宿主管理员可直
 - Codex 订阅查询（旧 Python 实现已移除，现行使用 [native-plugins/codex](native-plugins/codex/README.md) 的 `codex-ext`）：指定群 `/codex check`，默认只读复用 DSH 当前账号，也可用 `dsh_account_email` 固定查询指定账号，
   显示套餐（含 Pro Lite 等新档位）、剩余额度与重置时间；`/codex` 或 `/codex help` 查看帮助。每两分钟轮询，剩余额度跨过 95%、90%、85% 等档位时提醒；
   额度上涨报告 reset，上次余额不为 0% 时附上“浪费了xx%额度😭”。
-  配置和 DSH 离线/重启行为见 [使用说明](docs/codex.md)；原生外部插件清单模板见 [docs/examples/codex.plugins.toml](docs/examples/codex.plugins.toml)。
+  配置和 DSH 离线/重启行为见[使用说明](docs/codex.md)。
 - DeepSeek 监测（旧 [ds_monitor.py](plugins/ds_monitor.py_disable) 已归档停用，现行使用原生外部插件）：运行副本、命令、更新回滚与发布熔断见
-  [监测插件维护说明](docs/ds-monitor.md)；原生清单模板见 [docs/examples/ds_monitor.plugins.toml](docs/examples/ds_monitor.plugins.toml)。
+  参见[监测插件部署](docs/ds-monitor-shared.md)。
 - 名竞小工具（[namerena.py](plugins/namerena.py)）：命令表、依赖与配置项、`+ol` 导出格式见
   [namer 命令说明](docs/namer-commands.md)。
 

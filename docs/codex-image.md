@@ -2,7 +2,7 @@
 
 ## 安装与迁移
 
-在 `native-plugins` 下执行 `cargo build --release -p codex-ext -p image-ext`。先更新原 `codex-ext`，再安装 [绘图插件清单](examples/image.plugins.toml) 为 `plugins/image.plugins.toml`，核对路径。**新增清单需要重启 shenbot**，`/bot-reload` 只更新已经登记的插件。两者可以独立运行。
+按[原生版部署](shared-host.md)整组构建，在 [shared.toml](examples/shared.toml) 的 `image` 项配置并启用绘图。修改清单需重启 Bot；只更换已登记的业务库可按 ID 热重载。
 绘图读取 [config/image.toml 示例](examples/image.toml) 的 `[main]`。也可先让绘图清单指向旧 `config/codex.toml`；分开维护时复制原群白名单、PG 连接、审核和图片配置，不需要复制账单 Key。
 保留原 `codex` schema 和任务编号。旧 `/codex image` 及其快捷命令只提示迁移，不会扣费。改用 `/image gpt <描述>`，操作既有任务直接用 `/image confirm <编号>` 等。
 
