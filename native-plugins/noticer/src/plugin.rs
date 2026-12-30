@@ -47,13 +47,11 @@ struct RunningServer {
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_handle: JoinHandle<()>,
     worker_handle: JoinHandle<()>,
-    sweep_handle: JoinHandle<()>,
 }
 
 // 即使停机回调被取消或握手断开，也不能把监听器和工作协程留给共享 Runtime。
 impl Drop for RunningServer {
     fn drop(&mut self) {
-        self.sweep_handle.abort();
         self.worker_handle.abort();
         self.server_handle.abort();
     }
@@ -103,7 +101,8 @@ impl NoticerPlugin {
         })
     }
 
-    async fn start_services(&self, shared: bool) {
+    async fn start_services(&self, host: &HostClient) {
+        let shared = host.is_scoped();
         let mut slot = self.running.lock().await;
         if slot.is_some() || self.stopped.load(Ordering::Acquire) {
             return;
@@ -130,23 +129,28 @@ impl NoticerPlugin {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
+        {
+            let runtime = self.runtime.clone();
+            let asks = self.asks.clone();
+            if host
+                .spawn(
+                    async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            asks.expire_due();
+                            asks.cancel_unready(runtime.is_client_ready());
+                        }
+                    }
+                    .with_current_subscriber(),
+                )
+                .is_err()
+            {
+                return;
+            }
+        }
         let worker_handle =
             self.queue
                 .start_worker(self.runtime.clone(), self.config.clone(), self.asks.clone());
-        let sweep_handle = {
-            let runtime = self.runtime.clone();
-            let asks = self.asks.clone();
-            tokio::spawn(
-                async move {
-                    loop {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        asks.expire_due();
-                        asks.cancel_unready(runtime.is_client_ready());
-                    }
-                }
-                .with_current_subscriber(),
-            )
-        };
 
         let router = build_router(AppState::new(
             self.config.clone(),
@@ -193,7 +197,6 @@ impl NoticerPlugin {
             shutdown_tx: Some(shutdown_tx),
             server_handle,
             worker_handle,
-            sweep_handle,
         });
 
         if shared {
@@ -243,8 +246,6 @@ impl NoticerPlugin {
         let Some(mut running) = running else {
             return;
         };
-        running.sweep_handle.abort();
-        let _ = (&mut running.sweep_handle).await;
 
         if let Some(tx) = running.shutdown_tx.take() {
             let _ = tx.send(());
@@ -309,10 +310,13 @@ impl PluginHandler for Handler {
                 tracing::warn!("{warning}");
             }
         }
-        self.plugin
-            .runtime
-            .set_ready(Arc::new(host), ack.self_id, ack.connection, ack.rooms);
-        self.plugin.start_services(shared).await;
+        self.plugin.runtime.set_ready(
+            Arc::new(host.clone()),
+            ack.self_id,
+            ack.connection,
+            ack.rooms,
+        );
+        self.plugin.start_services(&host).await;
     }
 
     async fn on_connection_state(&self, _host: HostClient, state: ConnectionState) {
@@ -425,13 +429,16 @@ mod tests {
             (plugin, handler)
         };
         let (failed, handler) = candidate();
-        failed.start_services(true).await;
+        let (root, _) = HostClient::channel(4);
+        let host = root.scoped("noticer".into(), None);
+        failed.start_services(&host).await;
         assert!(handler.startup_error().is_some());
         drop(busy);
         let (active, handler) = candidate();
-        active.start_services(true).await;
+        active.start_services(&host).await;
         assert!(handler.startup_error().is_none());
         assert!(active.queue.stats().ready);
+        host.revoke();
         drop(active);
         drop(handler);
         tokio::time::timeout(Duration::from_secs(2), async {
