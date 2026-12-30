@@ -1,4 +1,4 @@
-//! 仅可信的锁步构建。插件关闭是逻辑退场，不对存在潜在代码引用的 DLL 执行 FreeLibrary。
+//! 仅可信的锁步构建。插件关闭是逻辑退场，不卸载仍可能存在代码引用的动态库。
 use crate::config::Unit;
 use anyhow::{Context, Result, ensure};
 use engine::{FactoryFn, Instance};
@@ -6,6 +6,7 @@ use ica_ext_sdk::{PluginHandler, PluginManifest};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    env::consts::{DLL_EXTENSION, DLL_PREFIX, DLL_SUFFIX},
     ffi::OsString,
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -33,8 +34,8 @@ fn digest(path: &Path) -> Result<String> {
 pub fn init(dir: &Path) -> Result<()> {
     ica_ext_sdk::utils::set_shared_directory(dir).map_err(anyhow::Error::msg)?;
     let hashes = (
-        digest(&dir.join("shen_engine.dll"))?,
-        digest(&dir.join("shen_host.dll"))?,
+        digest(&dir.join(format!("{DLL_PREFIX}shen_engine{DLL_SUFFIX}")))?,
+        digest(&dir.join(format!("{DLL_PREFIX}shen_host{DLL_SUFFIX}")))?,
     );
     ABI.set(hashes)
         .map_err(|_| anyhow::anyhow!("重复初始化共享引擎"))
@@ -65,16 +66,25 @@ fn resolve(file: &Path) -> Result<FactoryFn> {
         .context("缺少 shen_plugin_v1")?;
     Ok(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, FactoryFn>(ptr) })
 }
-#[cfg(not(windows))]
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn resolve(file: &Path) -> Result<FactoryFn> {
+    let ptr = crate::elf::resolve(file, c"shen_plugin_v1").context("无法加载插件 .so")?;
+    // SAFETY: 同工具链和引擎的可信产物通过统一宏导出 Rust ABI 的 FactoryFn。
+    Ok(unsafe { std::mem::transmute::<*mut std::ffi::c_void, FactoryFn>(ptr) })
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
 fn resolve(_: &Path) -> Result<FactoryFn> {
-    anyhow::bail!("共享 DLL 仅支持 Windows")
+    anyhow::bail!("共享宿主仅支持 Windows 和 Linux glibc")
 }
 
 fn factory_for(unit: &Unit) -> Result<FactoryFn> {
     static MODULES: Mutex<Vec<(String, FactoryFn)>> = Mutex::new(Vec::new());
     let (engine, runtime) = ABI.get().context("未初始化共享引擎")?;
-    let meta: Build = serde_json::from_slice(&fs::read(unit.library.with_extension("dll.json"))?)
-        .context("无效构建清单")?;
+    let sidecar = unit.library.with_extension(format!("{DLL_EXTENSION}.json"));
+    let meta: Build = serde_json::from_slice(&fs::read(sidecar)?).context("无效构建清单")?;
     ensure!(
         meta.id == unit.id && meta.abi == 1 && meta.engine == *engine && meta.runtime == *runtime,
         "共享引擎或插件标识不匹配，需整组发布"
@@ -94,10 +104,10 @@ fn factory_for(unit: &Unit) -> Result<FactoryFn> {
     let dir = unit
         .library
         .parent()
-        .context("DLL 目录无效")?
+        .context("插件目录无效")?
         .join(".loaded");
     fs::create_dir_all(&dir)?;
-    let copy = dir.join(format!("{}-{}.dll", unit.id, actual));
+    let copy = dir.join(format!("{}-{actual}{DLL_SUFFIX}", unit.id));
     if !copy.exists() {
         let tmp = dir.join(format!("{}.{}.tmp", actual, std::process::id()));
         fs::copy(&unit.library, &tmp)?;
@@ -121,7 +131,7 @@ pub fn load(unit: &Unit) -> Result<(PluginManifest, Arc<dyn PluginHandler>, Fact
     let f: Factory = Arc::new(move || {
         let (manifest, handler) = catch_unwind(AssertUnwindSafe(|| create(args.clone())))
             .map_err(|_| anyhow::anyhow!("插件工厂 panic"))??;
-        ensure!(manifest.id == id, "DLL 与配置 ID 不符");
+        ensure!(manifest.id == id, "插件与配置 ID 不符");
         Ok((manifest, handler))
     });
     let (m, h) = f()?;

@@ -1,6 +1,6 @@
 # shenbot 插件市场
 
-本仓库存放 [shenbot](https://github.com/shenjackyuanjie/icalingua-bridge-bot) 的 Python 和 Rust 插件。Windows 共享宿主部署、升级和回退见 [迁移说明](docs/shared-host.md)。
+本仓库存放 [shenbot](https://github.com/shenjackyuanjie/icalingua-bridge-bot) 的 Python 和 Rust 插件。Windows 和 Linux 共享宿主部署、升级和回退见 [迁移说明](docs/shared-host.md)。
 
 - [ica_typing.py](ica_typing.py)：ICA/Tailchat 消息、客户端和 hook 的类型声明。
 - [shenbot_api.py](shenbot_api.py)：Rust 内置模块 `shenbot_api` 的类型声明兼测试占位实现。

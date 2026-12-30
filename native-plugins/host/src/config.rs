@@ -39,6 +39,7 @@ impl Config {
         let mut cfg: Self = toml::from_str(&raw)
             .map_err(|_| anyhow::anyhow!("共享清单格式错误，需使用 [[plugins]]"))?;
         ensure!(!cfg.plugins.is_empty(), "共享清单为空");
+        let dir = path.parent().context("清单没有父目录")?;
         let mut ids = HashSet::new();
         for unit in &mut cfg.plugins {
             ensure!(
@@ -64,13 +65,20 @@ impl Config {
                     || unit.reload_mode == "serial",
                 "独占资源插件必须串行更新"
             );
+            #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
             ensure!(
                 unit.library
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("dll")),
                 "库必须是 DLL"
             );
-            unit.library = path.parent().context("清单没有父目录")?.join(&unit.library);
+            unit.library = dir.join(&unit.library);
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            ensure!(
+                unit.library.parent() == Some(dir)
+                    && unit.library.extension().is_some_and(|ext| ext == "so"),
+                "插件必须是与清单同目录的 .so 文件"
+            );
         }
         Ok(cfg)
     }

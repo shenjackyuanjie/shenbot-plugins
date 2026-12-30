@@ -15,7 +15,7 @@ cargo check -j 3 --offline --locked -p ds-monitor-ext
 cargo test -j 3 --offline --locked -p ds-monitor-ext
 ```
 
-发布时，在同一环境下按共享宿主的锁步构建流程生成引擎、宿主、业务 DLL 和清单，不要把单独编译的 DLL 混入另一组产物。另行准备来自同一受信版本的 `ds-monitor` 业务程序；本包不构建或更新它。
+发布时，在同一环境下按共享宿主的锁步构建流程生成引擎、宿主、业务动态库和清单，不要把单独编译的库 混入另一组产物。另行准备来自同一受信版本的 `ds-monitor` 业务程序；本包不构建或更新它。
 
 - 构建脚本只读列明的 Rust 文件，规范化换行后校验整组 SHA-256，再在 Cargo `OUT_DIR` 中生成模块。它不运行上游构建脚本、不读取真实配置、示例配置、归档或字体，也不依赖上游的 Git 版 SDK。缺文件或摘要不符会中止构建，不会悄悄回退。
 - 升级时需要审阅 `ds-monitor/build.rs` 中的文件清单和变换点，尤其是权限、配置、进程门控、锁、发布和通知路径；复核后才可更新版本与摘要。不得提交本机路径、生成目录、凭据或外仓源码副本。
@@ -26,7 +26,7 @@ cargo test -j 3 --offline --locked -p ds-monitor-ext
 ```toml
 [[plugins]]
 id = "ds_monitor"
-library = "ds_monitor.dll"
+library = "ds_monitor.dll" # Linux: ds_monitor.so
 enabled = false
 reload_mode = "serial"
 allow_self_reload = false
@@ -42,7 +42,7 @@ args = [
 ```
 
 - `library` 相对共享清单；`--monitor-dir` 必填，相对宿主的工作目录（指定 `--workspace` 时以其为准）。它必须是独立、受信的监测工作目录。适配器不修改宿主 cwd；仅为业务子进程设置目录。
-- `--worker-binary` 必填。它和 `--config` 可用绝对路径，或相对 `--monitor-dir`。需使用真正的 `ds-monitor.exe` 或 `ds-monitor-copy.exe`，不能指向启动器或宿主。只检查定位和名称，不验证二进制来源。配置必须存在，默认 `config.toml`。原 `serve-ica` 字样可省略；`args` 不包含程序名。
+- `--worker-binary` 必填。它和 `--config` 可用绝对路径，或相对 `--monitor-dir`。需使用真正的 `ds-monitor.exe` 或 `ds-monitor-copy.exe`（Linux 去掉 `.exe`），不能指向启动器或宿主。只检查定位和名称，不验证二进制来源。配置必须存在，默认 `config.toml`。原 `serve-ica` 字样可省略；`args` 不包含程序名。
 - `--state-file` 只接受监测目录内的相对路径，不能含 `..`，示例即默认值。同一归档始终使用同一状态文件，不与其他实例共写。目录、配置和子目录均须受信；避免链接或配置把归档和状态指向别的实例。
 - `--start-paused` 只决定**首次没有保存意图时**的默认值。已有 `enabled=true` 会在激活时启动真实监测。`--no-analyze` 不禁止抓取、通知或管理员手动操作。`--interval`、`--room-id` 沿用原监测语义。
 - 共享模式拒绝 `--publish`，不启动自动部署任务；`/monitor update` 不构建外仓或请求自热切。手动 `/monitor deploy` 仍需宿主管理员权限且会执行真实发布。不要用它做连通性检查。

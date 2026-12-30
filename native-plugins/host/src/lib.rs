@@ -1,5 +1,8 @@
-//! 共享宿主入口。由静态启动器装入；与所有业务 DLL 共享同一个 shen_engine。
+//! 共享宿主入口。由静态启动器装入；与所有业务插件共享同一个 shen_engine。
 mod config;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[path = "../../bootstrap/src/elf.rs"]
+mod elf;
 mod loader;
 mod manager;
 use anyhow::{Context, Result};

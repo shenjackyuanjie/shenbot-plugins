@@ -1,4 +1,4 @@
-"""Windows 10 / Python 3：python tests/shared_stdio.py --dist <共享宿主构建目录>。
+"""Windows / Linux，Python 3.10+：python tests/shared_stdio.py --dist <共享宿主构建目录>。
 
 只模拟 Bot 的 NDJSON 管道，不连接 Bridge、数据库或查询服务。
 """
@@ -10,6 +10,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +18,14 @@ from pathlib import Path
 
 WORKSPACE = Path(__file__).resolve().parents[1]
 PLUGINS = {"query": "overlap", "admin": "serial", "namer": "serial"}
+if sys.platform == "win32":
+    EXE_SUFFIX, LIB_SUFFIX = ".exe", ".dll"
+    ENGINE, HOST, STD = "shen_engine.dll", "shen_host.dll", "std-*.dll"
+elif sys.platform == "linux":
+    EXE_SUFFIX, LIB_SUFFIX = "", ".so"
+    ENGINE, HOST, STD = "libshen_engine.so", "libshen_host.so", "libstd-*.so"
+else:
+    raise SystemExit(f"不支持的平台：{sys.platform}")
 
 
 def check(condition, detail):
@@ -25,10 +34,16 @@ def check(condition, detail):
 
 
 def prepare(dist, tmp):
-    runtime = list(dist.glob("std-*.dll"))
-    check(runtime, "构建产物缺少 std-*.dll")
-    for source in [dist / "shen_engine.dll", dist / "shen_host.dll", *runtime]:
-        shutil.copyfile(source, tmp / source.name)
+    runtime = list(dist.glob(STD))
+    check(runtime, f"构建产物缺少 {STD}")
+    for source in [dist / ENGINE, dist / HOST, *runtime]:
+        shutil.copy(source, tmp)
+
+    # 模拟 Bot 只复制启动器到影子目录；保留 Linux 执行权限。
+    shadow = tmp / "shadow"
+    shadow.mkdir()
+    launcher = shadow / f"plugin-host{EXE_SUFFIX}"
+    shutil.copy(dist / launcher.name, launcher)
 
     # 禁止回落到默认查询地址；帮助命令不使用 HTTP。
     for name in ("sr_info", "hm_market"):
@@ -58,14 +73,15 @@ def prepare(dist, tmp):
         args_by_id["noticer"] = ["--config", str(cfg)]
     if "ds_monitor" in PLUGINS:
         # 独立空状态、不可执行占位：禁止运行真实监测和部署程序。
-        (tmp / "ds-monitor.exe").touch()
+        worker = f"ds-monitor{EXE_SUFFIX}"
+        (tmp / worker).touch()
         (tmp / "monitor.toml").touch()
         args_by_id["ds_monitor"] = [
             "serve-ica",
             "--monitor-dir",
             str(tmp),
             "--worker-binary",
-            "ds-monitor.exe",
+            worker,
             "--config",
             "monitor.toml",
             "--start-paused",
@@ -74,18 +90,39 @@ def prepare(dist, tmp):
     with config.open("w", encoding="utf-8") as output:
         for plugin, mode in PLUGINS.items():
             args = json.dumps(args_by_id[plugin], ensure_ascii=False)
-            for name in (f"{plugin}.dll", f"{plugin}.dll.json"):
-                shutil.copyfile(dist / name, tmp / name)
+            library = f"{plugin}{LIB_SUFFIX}"
+            for name in (library, f"{library}.json"):
+                shutil.copy(dist / name, tmp)
             output.write(f'''[[plugins]]
 id = "{plugin}"
-library = "{plugin}.dll"
+library = "{library}"
 args = {args}
 enabled = true
 allow_self_reload = false
 drain_timeout_ms = 4000
 reload_mode = "{mode}"
 ''')
-    return config
+    return launcher, config
+
+
+def check_shared_runtime(pid, tmp):
+    if sys.platform != "linux":
+        return
+    # 一个 ELF 文件通常有多个映射段，按设备、inode 和路径去重。
+    mapped = set()
+    with Path(f"/proc/{pid}/maps").open(
+        encoding="utf-8", errors="surrogateescape"
+    ) as maps:
+        for line in maps:
+            fields = line.rstrip("\n").split(maxsplit=5)
+            if len(fields) == 6 and fields[5].startswith("/"):
+                path = Path(fields[5].removesuffix(" (deleted)"))
+                mapped.add((fields[3], fields[4], path))
+    for pattern in (ENGINE, HOST, STD):
+        paths = [path for _, _, path in mapped if path.match(pattern)]
+        check(
+            len(paths) == 1 and paths[0].parent == tmp, f"{pattern} 映射异常：{paths}"
+        )
 
 
 def message(room, key, text, kind="new_message"):
@@ -223,6 +260,7 @@ class Bot:
 
 def exercise(bot, dist, tmp):
     bot.handshake()
+    check_shared_runtime(bot.child.pid, tmp)
     print("已激活", sorted(PLUGINS))
     bot.parallel("initial")
     for key in ("noticer", "ds_monitor", "codex", "image", "namer"):
@@ -243,8 +281,9 @@ def exercise(bot, dist, tmp):
     bot.command("query", "enable")
     print("系统消息分流、独立启停与串行重载通过")
 
-    # 只破坏临时副本。追加字节保持 PE 可加载，专门检验宿主没有绕过摘要校验。
-    for name in ("query.dll.json", "query.dll"):
+    # 只破坏临时副本。追加字节保持 PE/ELF 可加载，专门检验宿主没有绕过摘要校验。
+    query = f"query{LIB_SUFFIX}"
+    for name in (f"{query}.json", query):
         path = tmp / name
         if path.suffix == ".json":
             meta = json.loads(path.read_bytes())
@@ -256,10 +295,11 @@ def exercise(bot, dist, tmp):
         bot.command("query", "reload", ok=False)
         bot.send(**message(-2, name, "/sr help"))
         bot.replies({name: (-2, "SimpleRockets")})
-        shutil.copyfile(dist / name, path)
+        shutil.copy(dist / name, path)
         bot.command("query", "reload")
         print(f"{name} 损坏被拒、旧实例继续服务、恢复重载通过")
     bot.parallel("restored")
+    check_shared_runtime(bot.child.pid, tmp)
     bot.send(type="shutdown", reason="host_exit", grace_ms=5000)
     bot.expect()  # 保持 stdin 打开直到 EOF，不能靠断管触发宿主退出。
     check(bot.child.wait(timeout=10) == 0, f"宿主退出码 {bot.child.returncode}")
@@ -277,14 +317,14 @@ def main():
     dist = options.dist.resolve(strict=True)
     if options.all:
         PLUGINS.update({"noticer": "serial", "codex": "overlap", "image": "serial"})
-        if (dist / "ds_monitor.dll").exists():
+        if (dist / f"ds_monitor{LIB_SUFFIX}").exists():
             PLUGINS["ds_monitor"] = "serial"
     with tempfile.TemporaryDirectory(prefix="shared-stdio-") as directory:
         tmp = Path(directory).resolve()
-        config = prepare(dist, tmp)
-        cmd = [dist / "plugin-host.exe", "--config", config, "--workspace", WORKSPACE]
+        launcher, config = prepare(dist, tmp)
+        cmd = [launcher, "--config", config, "--workspace", WORKSPACE]
         with subprocess.Popen(
-            cmd, cwd=dist, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            cmd, cwd=launcher.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as child:
             try:
                 exercise(Bot(child), dist, tmp)

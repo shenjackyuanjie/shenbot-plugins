@@ -1,4 +1,4 @@
-# Windows 10+。将本文件复制到 plugins/shared.plugins.toml。
+# 将本文件复制到 plugins/shared.plugins.toml；Linux 将 binary 末尾的 .exe 去掉。
 enabled = true
 binary = '../native-plugins/target/dist/plugin-host.exe'
 working_dir = '../native-plugins'
