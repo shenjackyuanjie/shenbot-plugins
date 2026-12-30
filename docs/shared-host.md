@@ -13,14 +13,14 @@ cargo run --locked -p shenctl -- build
 python -B tests/single_bot.py target/dist
 ```
 
-需要监测插件时在 `build` 后追加 `--monitor-source <源码目录>`，详见[构建约束和 GPL 许可](ds-monitor-shared.md)。Windows 需要可用的 Python 开发环境。建议固定 `PYO3_PYTHON`。首次使用空发布目录；`--output-dir` 可另指定目录，后续命令使用同一路径。离线验收只复制程序、公共库、Admin、Query 与名竞到临时目录，使用随机回环端口和合成配置，验证内置启停、并发回复、重载失败后旧代可用、恢复与重连。Linux 另外检查实际映射、子进程和正常停机。
+需要监测插件时在 `build` 后追加 `--monitor-source <源码目录>`，详见[构建约束和 GPL 许可](ds-monitor-shared.md)。Windows 需要可用的 Python 开发环境。建议固定 `PYO3_PYTHON`。首次使用空发布目录；`--output-dir` 可另指定目录，后续命令使用同一路径。离线验收只复制程序、公共库、Admin、Query 与名竞到临时目录，使用随机回环端口、合成配置和临时 Python 插件，验证房间授权、成员查询、跨房搜索、过期客户端拒绝、内置启停、并发回复、重载失败后旧代可用、恢复与重连。Linux 另外检查实际映射、子进程和正常停机。
 
 ## 迁移和启动
 
 1. 在新目录整组构建、验收，保留旧版本用于整组回退。移除 Bot 配置的 `enable_ext`、`[ext]`；删除旧的 `*.plugins.toml` 注册清单，不再扫描它们。
 2. 检查发布目录中的 [shared.toml](examples/shared.toml)。库文件、摘要、动态标准库、引擎和 Bot 在同一目录。按实际需要启用条目，避免 Python 与原生插件重复处理同一业务。参数里的相对路径按 **启动目录** 解析，建议用绝对路径指定 Python 插件目录。
 3. 先停止旧 Bot 和原插件进程，在 `native-plugins` 目录执行 `target/dist/shenbot -c <Bot配置绝对路径>`（Windows 为 `shenbot.exe`）。只启动这一个程序。默认清单在程序旁，可用 `--plugins PATH` 指向同目录其他清单；修改清单需重启。
-4. `/bot-ls` 查看内置、原生与 Python 插件。`builtin.admin`、`builtin.status` 和 `builtin.cache` 常驻，`builtin.info` 和 `builtin.fetch` 可启停。管理员可使用 `/bot-disable-<client-id> builtin.info` 等命令；内置插件更新需重新构建 Bot。
+4. `/bot-ls` 查看内置、原生与 Python 插件。`builtin.admin`、`builtin.status`、`builtin.cache`、`builtin.message`、`builtin.room` 和 `builtin.permission` 常驻，`builtin.info` 和 `builtin.fetch` 可启停。管理员可使用 `/bot-disable-<client-id> builtin.info` 等命令；内置插件更新需重新构建 Bot。
 
 ## 命令和共享服务
 

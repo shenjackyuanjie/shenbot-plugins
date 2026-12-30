@@ -72,7 +72,7 @@ class IcaStatus:
     def rooms(self) -> list[IcaRoom]:
         """
         于 2.0.1 添加
-        获取当前用户加入的所有房间
+        获取本代已完整同步且允许访问的房间；断线或尚未全量同步时为空
         @return: 房间列表
         """
         ...
@@ -373,7 +373,8 @@ class IcaNewMessage:
 
 class IcaClient:
     """
-    Icalingua 的客户端
+    Icalingua 的客户端。0.10 起高层动作绑定回调连接，重连后请使用新回调的客户端。
+    房间受 allow_rooms 限制；未获准或会话已过期时，发送可返回 False，查询可抛 RuntimeError。
     """
 
     def report_read(self, message_id: IcaType.MessageId) -> None:
@@ -421,7 +422,7 @@ class IcaClient:
         end_time: int | None = None,
         timeout: float = 15.0,
     ) -> list[IcaNewMessage]:
-        """2.0.6：查询本地消息；room_id=0 跨房间，时间过滤为毫秒，不自动拉取 QQ 历史。"""
+        """2.0.6：查询本地消息；room_id=0 跨允许的房间，时间过滤为毫秒，不自动拉取 QQ 历史。"""
         ...
 
     def fetch_messages_by_sender(
@@ -461,11 +462,11 @@ class IcaClient:
         ...
 
     def get_friends(self, timeout: float = 15.0) -> list[dict]:
-        """2.0.6：查询 Bridge 好友目录。"""
+        """2.0.6：查询允许私聊的 Bridge 好友目录。"""
         ...
 
     def get_groups(self, timeout: float = 15.0) -> list[dict]:
-        """2.0.6：查询 Bridge 群目录，group_id 使用正群号。"""
+        """2.0.6：查询允许访问的 Bridge 群目录，group_id 使用正群号。"""
         ...
 
     def get_forward_messages(
