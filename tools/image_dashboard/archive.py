@@ -159,7 +159,7 @@ def summary(db):
         JOIN codex.jobs j ON j.id=x.job_id WHERE x.role='original'""").fetchone()
     )
     row["bots"] = [
-        masked(r["account"])
+        str(r["account"])
         for r in db.execute("SELECT DISTINCT account FROM codex.jobs ORDER BY account")
     ]
     return row
@@ -238,7 +238,7 @@ def detail(db, job):
     if not row:
         return None
     for key in ("account", "sender_id", "room_id"):
-        row[key] = masked(row[key])
+        row[key] = str(row[key])
     # 只返回审核和润色的展示字段，绝不把整个响应、加密字段或图片载荷发给浏览器。
     row["steps"] = db.execute(
         """SELECT provider,stage,model,state,http_status,started_at,finished_at,

@@ -362,8 +362,9 @@ function detail(job) {
     info.append(row("确认期限", time(job.expires_at)));
   if (job.width) info.append(row("回图状态", "未记录送达回执"));
   info.append(
-    row("Bot", job.account),
-    row("会话 / 发起人", job.room_id + " / " + job.sender_id),
+    row("发起人 QQ", job.sender_id),
+    job.room_id.startsWith("-") ? row("群号", job.room_id.slice(1)) : row("会话编号", job.room_id),
+    row("Bot QQ", job.account),
     node("h3", "", "原始提示词"),
     node("p", "", job.original_prompt || "未记录"),
   );
