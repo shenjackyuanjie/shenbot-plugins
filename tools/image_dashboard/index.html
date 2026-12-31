@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>映册 · Image 插件后台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <svg viewBox="0 0 40 40" aria-hidden="true">
+            <rect width="40" height="40" rx="12" fill="#24262b" />
+            <path d="M9 27l7-11 5 7 4-5 7 10H9Z" fill="#fff" />
+            <circle cx="26" cy="12" r="4" fill="#ff794d" /></svg
+          >映册 <small>IMAGE</small>
+        </div>
+        <nav aria-label="主导航">
+          <button data-tab="gallery" aria-current="page">图片归档</button
+          ><button data-tab="jobs">任务记录</button><button data-tab="account">账号与配置</button>
+        </nav>
+        <div class="sync">
+          <span id="updated" role="status">连接中</span
+          ><button class="icon" id="refresh" aria-label="刷新数据" title="立即刷新">
+            <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1.2 6M20 4v6h-6" /></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="heading">
+        <div>
+          <h1 id="title">图片归档</h1>
+          <div id="subtitle" class="muted"></div>
+        </div>
+        <button id="identity" hidden></button>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <section id="account" hidden></section>
+      <section id="library">
+        <div id="metrics" hidden></div>
+        <div class="filters">
+          <label class="search"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="7" />
+              <path d="m16 16 5 5" /></svg
+            ><input
+              type="search"
+              placeholder="搜索提示词、任务号、模型"
+              maxlength="120"
+              id="q"
+              aria-label="搜索提示词、任务号、模型"
+          /></label>
+          <select id="provider" aria-label="图片通道">
+            <option value="">全部通道</option>
+            <option value="codex">Codex</option>
+            <option value="openai">OpenAI</option>
+            <option value="gemini">Gemini</option>
+          </select>
+          <select id="state" aria-label="任务状态"></select>
+          <select id="days" aria-label="时间范围">
+            <option value="">全部时间</option>
+            <option value="1">近 24 小时</option>
+            <option value="7">近 7 天</option>
+            <option value="30">近 30 天</option>
+          </select>
+          <button id="reset" hidden>重置</button>
+        </div>
+        <div class="line">
+          <strong id="found" aria-live="polite">正在读取归档…</strong>
+          <div class="right">
+            <button id="privacy" aria-pressed="false">隐藏预览</button><span id="sort">最新生成优先</span>
+          </div>
+        </div>
+        <div id="results"></div>
+        <div id="pager" hidden>
+          <button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button>
+        </div>
+      </section>
+      <footer>映册 · Image <span>本机只读　/　每 30 秒刷新</span></footer>
+    </main>
+    <dialog id="dialog" aria-label="任务详情">
+      <div class="detailbar">
+        <strong id="detailTitle">任务详情</strong>
+        <div class="right">
+          <button id="back" aria-label="上一项">←</button><button id="forward" aria-label="下一项">→</button
+          ><button id="close" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div id="detail"></div>
+    </dialog>
+  </body>
+</html>
