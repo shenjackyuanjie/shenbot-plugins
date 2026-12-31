@@ -52,7 +52,7 @@ async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::
     let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
     let root = HostClient::new(std::sync::Arc::new(Sink(tx)));
     let host = root.scoped(manifest.id, None);
-    let ack: ica_ext_sdk::HelloAck = serde_json::from_value(json!({
+    let ack: ica_ext_sdk::HostSnapshot = serde_json::from_value(json!({
         "client_id": "fixture", "admin_list": [], "rooms": [],
         "connection": {"ready": true, "online": false}
     }))?;

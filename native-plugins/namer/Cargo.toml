@@ -3,6 +3,7 @@ name = "namer-ext"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+description = "Shenbot 原生插件：名字竞技场计算与结构化存档"
 publish = false
 
 [dependencies]

@@ -104,9 +104,10 @@ fn adapt(file: &str, mut s: String) -> String {
                     r#"host.error(format!("ICA watch 启动失败: {error:#}"));"#,
                     r#"let _ = self.startup.set("监测 worker 启动失败，请检查宿主日志".into()); host.error(format!("ICA watch 启动失败: {error:#}"));"#,
                 )
+                .replace("HelloAck", "HostSnapshot")
                 .replace(
                     "self.log.attach(host.clone());",
-                    "self.layer.attach(host.clone()); self.log.attach(host.clone());",
+                    "self.layer.attach(host.clone());",
                 );
             splice(
                 &mut s,

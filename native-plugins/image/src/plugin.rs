@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    ConnectionState, HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, Shutdown,
+    ConnectionState, HostClient, HostSnapshot, NewMessage, PluginHandler, PluginManifest, Shutdown,
     Subscribe,
 };
 use std::{
@@ -25,10 +25,10 @@ use tokio::{
 };
 use tracing::instrument::WithSubscriber;
 
-const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND);
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND, "image");
 
 #[derive(Parser, Debug)]
-#[command(name = "image-ext", about = "ICA 外部插件：多后端绘图")]
+#[command(name = "image", about = "Shenbot 原生插件：多后端绘图")]
 struct Cli {
     #[arg(long)]
     config: PathBuf,
@@ -210,15 +210,24 @@ fn bound_account(current: Option<i64>, state: &ConnectionState) -> Option<i64> {
 
 #[async_trait]
 impl PluginHandler for Handler {
-    async fn on_ready(&self, host: HostClient, ack: HelloAck) {
+    fn register_services(&self, services: &mut ica_ext_sdk::Services) -> Result<(), &'static str> {
+        let slots = Arc::downgrade(&self.plugin.image_slots);
+        services.provide(ext_common::ServiceStatus(Box::new(move || {
+            slots
+                .upgrade()
+                .map_or_else(|| "已退场".into(), |s| s.status_summary())
+        })))
+    }
+
+    async fn on_ready(&self, host: HostClient, snapshot: HostSnapshot) {
         self.log_layer.attach(host.clone());
         for warning in &self.plugin.startup_warnings {
             tracing::warn!("{warning}");
         }
 
         let mut ids = self.plugin.runtime_ids.write().await;
-        ids.0 = bound_account(ids.0.or(ack.self_id), &ack.connection);
-        ids.1 = ack.admin_list;
+        ids.0 = bound_account(ids.0.or(snapshot.self_id), &snapshot.connection);
+        ids.1 = snapshot.admin_list;
     }
 
     async fn on_connection_state(&self, _host: HostClient, state: ConnectionState) {
@@ -312,12 +321,12 @@ mod tests {
             account: Some(id),
             ..Default::default()
         };
-        let ack: HelloAck = serde_json::from_value(serde_json::json!({
+        let snapshot: HostSnapshot = serde_json::from_value(serde_json::json!({
             "client_id": "test", "self_id": 0, "admin_list": [7],
             "connection": state(false, 1), "rooms": []
         }))
         .unwrap();
-        handler.on_ready(host.clone(), ack).await;
+        handler.on_ready(host.clone(), snapshot).await;
         handler
             .on_connection_state(host.clone(), state(true, -1))
             .await;

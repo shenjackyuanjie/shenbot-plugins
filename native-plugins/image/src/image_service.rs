@@ -27,9 +27,8 @@ use crate::{
     },
     transport::TransportError,
 };
-use codex_ext::{
-    config::resolve_dsh_credentials_path,
-    quota::{Login, QueryError, now_unix_secs, read_login_from_path},
+use ext_common::dsh::{
+    DshLogin as Login, now_unix_secs, read_login_from_path, resolve_dsh_credentials_path,
 };
 
 pub const MAX_PROMPT_CHARS: usize = 2000;
@@ -49,12 +48,6 @@ impl ImageError {
 impl From<ArchiveError> for ImageError {
     fn from(value: ArchiveError) -> Self {
         Self(value.0)
-    }
-}
-
-impl From<QueryError> for ImageError {
-    fn from(value: QueryError) -> Self {
-        Self(value.message)
     }
 }
 
@@ -120,6 +113,15 @@ impl GenerationSlots {
     fn lock(&self) -> std::sync::MutexGuard<'_, SlotsInner> {
         self.inner.lock().unwrap_or_else(|err| err.into_inner())
     }
+    pub fn status_summary(&self) -> String {
+        let guard = self.lock();
+        let state = if self.enabled() { "开启" } else { "关闭" };
+        format!(
+            "{state}，生图 {}/{}，排队 {}/{}",
+            guard.running, self.concurrency, guard.waiting, self.max_waiting
+        )
+    }
+
     pub fn new(concurrency: usize, max_waiting: usize, config_path: &std::path::Path) -> Arc<Self> {
         let mut marker = config_path.as_os_str().to_owned();
         marker.push(".image-off");
@@ -1049,11 +1051,14 @@ impl ImageService {
             .unwrap_or("codex");
         self.check_image_key(&job.execution_config)?;
         let login: Option<Login> = if image_backend == "codex" {
-            Some(read_login_from_path(
-                &resolve_dsh_credentials_path(&self.settings.dsh_home),
-                now_unix_secs(),
-                &self.settings.dsh_account_email,
-            )?)
+            Some(
+                read_login_from_path(
+                    &resolve_dsh_credentials_path(&self.settings.dsh_home),
+                    now_unix_secs(),
+                    &self.settings.dsh_account_email,
+                )
+                .map_err(ImageError::msg)?,
+            )
         } else {
             None
         };
@@ -1344,35 +1349,11 @@ async fn send_reply_image(
     bytes: &[u8],
 ) -> Result<(), ImageError> {
     let mime = image_mime(bytes).ok_or_else(|| ImageError::msg("不支持的回图格式。"))?;
-    let ext = mime.trim_start_matches("image/");
-    // 优先写临时文件传绝对路径，避免大图在内存中重复编码。
-    let path = std::env::temp_dir().join(format!(
-        "image-ext-{}-{}.{ext}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
-    tokio::fs::write(&path, bytes)
-        .await
-        .map_err(|_| ImageError::msg("写入临时生图文件失败，无法发送图片。"))?;
-
-    struct TempCleanup(PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let _cleanup = TempCleanup(path.clone());
-
     host.send_message(SendMessage {
         room_id: msg.room_id,
         reply_to: Some(msg.msg_id.clone()),
         text: Some(text),
-        images: vec![ExtImage {
-            path: Some(path),
-            base64: None,
-            mime: mime.into(),
-            as_sticker: false,
-        }],
+        images: vec![ExtImage::from_bytes(bytes.to_vec(), mime)],
     })
     .await
     .map_err(|err| {

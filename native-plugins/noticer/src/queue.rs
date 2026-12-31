@@ -5,24 +5,18 @@
 //! 且不重试；宿主明确拒绝的失败按配置重试。
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ica_ext_sdk::{ConnectionState, HostClient, Image, Room, SdkError, SendMessage};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tracing::instrument::WithSubscriber;
-use uuid::Uuid;
 
 use crate::ask::AskStore;
 use crate::config::Config;
 use crate::send::{ImagePayload, ParsedSend, SendPayload, Target};
-
-/// 单次发送原始图片总大小不超过 8 MiB 时直接内联 base64，超出则落盘临时文件避免触碰 16 MiB 帧上限。
-const INLINE_IMAGE_BYTES_THRESHOLD: usize = 8 * 1024 * 1024;
 
 #[async_trait]
 pub trait MessageSender: Send + Sync + 'static {
@@ -58,8 +52,8 @@ pub struct AccountStatus {
 
 /// 跟踪宿主客户端、ICA 连接就绪态与当前在线房间列表。
 ///
-/// 外部插件只绑定一个宿主连接与账号；`authenticated` / `online` / `identity_confirmed`
-/// 由 HelloAck 的 self_id、ConnectionState 与房间目录近似得出。
+/// 原生插件只绑定一个宿主连接与账号；`authenticated` / `online` / `identity_confirmed`
+/// 由 `HostSnapshot` 的 `self_id`、`ConnectionState` 与房间目录近似得出。
 #[derive(Default)]
 pub struct RuntimeState {
     inner: RwLock<RuntimeInner>,
@@ -489,19 +483,7 @@ impl SendQueue {
             return;
         }
 
-        let (send_msg, _temp_guard) = match build_sdk_message(payload).await {
-            Ok(built) => built,
-            Err(err) => {
-                tracing::warn!(
-                    request_id = %job.request_id,
-                    target = %job.target.label(),
-                    %err,
-                    "noticer：准备发送图片失败"
-                );
-                job.finish(JobOutcome::failed(500, "send_failed", "send failed"));
-                return;
-            }
-        };
+        let send_msg = prepare_message(&payload);
         // 每次实际发送只登记一条出站记录，供自发回显绑定提问消息 ID。
         asks.note_outbound(job.target.room_id, job.ask_id.clone());
 
@@ -612,60 +594,21 @@ enum PopResult {
     Stopped,
 }
 
-struct TempFilesGuard {
-    paths: Vec<PathBuf>,
-}
-
-impl Drop for TempFilesGuard {
-    fn drop(&mut self) {
-        for path in &self.paths {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-async fn build_sdk_message(payload: SendPayload) -> std::io::Result<(SendMessage, TempFilesGuard)> {
-    if payload.images.is_empty() {
-        return prepare_message(&payload);
-    }
-    // 写入与清理守卫同属一个阻塞任务；即使等待方被取消也能清理部分写入。
-    tokio::task::spawn_blocking(move || prepare_message(&payload)).await?
-}
-
-fn prepare_message(payload: &SendPayload) -> std::io::Result<(SendMessage, TempFilesGuard)> {
+fn prepare_message(payload: &SendPayload) -> SendMessage {
     let selected: &[ImagePayload] = if payload.as_sticker && !payload.images.is_empty() {
         &payload.images[..1]
     } else {
         &payload.images
     };
-    let total_bytes: usize = selected.iter().map(|img| img.data.len()).sum();
-    let use_temp_files = total_bytes > INLINE_IMAGE_BYTES_THRESHOLD;
+    let sdk_images = selected
+        .iter()
+        .map(|img| {
+            Image::from_bytes(img.data.as_ref().to_vec(), img.mime.clone())
+                .with_sticker(payload.as_sticker)
+        })
+        .collect();
 
-    let mut temp = TempFilesGuard { paths: Vec::new() };
-    let mut sdk_images = Vec::with_capacity(selected.len());
-    for (idx, img) in selected.iter().enumerate() {
-        if use_temp_files {
-            let path = std::env::temp_dir()
-                .join(format!("noticer-img-{}-{idx}.bin", Uuid::new_v4().simple()));
-            temp.paths.push(path.clone());
-            std::fs::write(&path, img.data.as_ref())?;
-            sdk_images.push(Image {
-                path: Some(path),
-                base64: None,
-                mime: img.mime.clone(),
-                as_sticker: payload.as_sticker,
-            });
-        } else {
-            sdk_images.push(Image {
-                path: None,
-                base64: Some(STANDARD.encode(img.data.as_ref())),
-                mime: img.mime.clone(),
-                as_sticker: payload.as_sticker,
-            });
-        }
-    }
-
-    let message = SendMessage {
+    SendMessage {
         room_id: payload.room_id,
         reply_to: None,
         text: if payload.content.is_empty() {
@@ -674,7 +617,5 @@ fn prepare_message(payload: &SendPayload) -> std::io::Result<(SendMessage, TempF
             Some(payload.content.clone())
         },
         images: sdk_images,
-    };
-
-    Ok((message, temp))
+    }
 }

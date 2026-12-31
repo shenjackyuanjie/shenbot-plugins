@@ -1,12 +1,26 @@
 //! 群聊 `/noticer` 与 `/noticer help` 命令处理（严禁输出密钥或 token）。
 
-use ica_ext_sdk::{HostClient, NewMessage, SendMessage};
+use ica_ext_sdk::{
+    HostClient, NewMessage, SendMessage,
+    commands::{Command, CommandRegistry},
+};
 
 use crate::ask::AskStore;
 use crate::config::Config;
 use crate::queue::RuntimeState;
 
 pub const COMMAND: &str = "/noticer";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Status,
+    Help,
+}
+
+pub const COMMANDS: CommandRegistry<Route> = CommandRegistry::new(&[
+    Command::new("/noticer", Route::Status),
+    Command::new("/noticer help", Route::Help),
+]);
 
 pub fn format_status_reply(config: &Config, client_ready: bool) -> String {
     let rooms_info = if config.rooms.is_empty() {
@@ -79,10 +93,15 @@ pub async fn handle_message(
         return;
     }
 
-    let reply = match msg.content.as_str() {
-        "/noticer" => format_status_reply(config, runtime.is_client_ready()),
-        "/noticer help" => format_help_reply(config),
-        _ => return,
+    let Some(hit) = COMMANDS.resolve(msg.content.trim()) else {
+        return;
+    };
+    if !hit.rest.is_empty() {
+        return;
+    }
+    let reply = match hit.action {
+        Route::Status => format_status_reply(config, runtime.is_client_ready()),
+        Route::Help => format_help_reply(config),
     };
 
     let send = SendMessage {

@@ -5,7 +5,10 @@ use std::{
 };
 
 use chrono::{Duration, Local, NaiveDate, NaiveDateTime, NaiveTime};
-use ica_ext_sdk::{HostClient, NewMessage, Room, SendMessage};
+use ica_ext_sdk::{
+    HostClient, NewMessage, Room, SendMessage,
+    commands::{Command, CommandRegistry},
+};
 use rand::Rng;
 use tokio::{
     sync::watch,
@@ -25,6 +28,23 @@ pub const WANT_CMD: &str = "/bot-sign want";
 
 pub const WARM_ACTIVE_SECONDS: i64 = 7 * 24 * 3600;
 pub const HOT_ACTIVE_SECONDS: i64 = 12 * 3600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignRoute {
+    Help,
+    All,
+    Warm,
+    Hot,
+    Want,
+}
+
+pub const COMMANDS: CommandRegistry<SignRoute> = CommandRegistry::new(&[
+    Command::new(CMD_PREFIX, SignRoute::Help).aliases(&[HELP_CMD]),
+    Command::new(ALL_CMD, SignRoute::All),
+    Command::new(WARM_CMD, SignRoute::Warm),
+    Command::new(HOT_CMD, SignRoute::Hot),
+    Command::new(WANT_CMD, SignRoute::Want),
+]);
 
 pub fn help_message() -> String {
     format!(
@@ -387,39 +407,45 @@ impl SignService {
             return;
         }
 
-        let content = msg.content.trim();
-        if !content.starts_with(CMD_PREFIX) {
+        let Some(hit) = COMMANDS.resolve(msg.content.trim()) else {
             return;
-        }
+        };
 
-        if content == CMD_PREFIX || content == HELP_CMD {
-            reply(host, msg, help_message()).await;
-        } else if content == ALL_CMD {
-            self.handle_sign_all(runtime, host, msg, now).await;
-        } else if content == WARM_CMD {
-            self.handle_sign_recent(
-                runtime,
-                host,
-                msg,
-                now,
-                now_local.timestamp(),
-                WARM_ACTIVE_SECONDS,
-                "7天内有活动",
-            )
-            .await;
-        } else if content == HOT_CMD {
-            self.handle_sign_recent(
-                runtime,
-                host,
-                msg,
-                now,
-                now_local.timestamp(),
-                HOT_ACTIVE_SECONDS,
-                "半天内有活动",
-            )
-            .await;
-        } else if content.starts_with(WANT_CMD) {
-            self.handle_sign_want(host, msg).await;
+        match hit.action {
+            SignRoute::Help if hit.rest.is_empty() => {
+                reply(host, msg, help_message()).await;
+            }
+            SignRoute::All if hit.rest.is_empty() => {
+                self.handle_sign_all(runtime, host, msg, now).await;
+            }
+            SignRoute::Warm if hit.rest.is_empty() => {
+                self.handle_sign_recent(
+                    runtime,
+                    host,
+                    msg,
+                    now,
+                    now_local.timestamp(),
+                    WARM_ACTIVE_SECONDS,
+                    "7天内有活动",
+                )
+                .await;
+            }
+            SignRoute::Hot if hit.rest.is_empty() => {
+                self.handle_sign_recent(
+                    runtime,
+                    host,
+                    msg,
+                    now,
+                    now_local.timestamp(),
+                    HOT_ACTIVE_SECONDS,
+                    "半天内有活动",
+                )
+                .await;
+            }
+            SignRoute::Want => {
+                self.handle_sign_want(host, msg).await;
+            }
+            _ => {}
         }
     }
 

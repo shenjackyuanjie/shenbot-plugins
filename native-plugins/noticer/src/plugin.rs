@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    ConnectionState, DeleteMessage, HelloAck, HostClient, NewMessage, PluginHandler,
+    ConnectionState, DeleteMessage, HostClient, HostSnapshot, NewMessage, PluginHandler,
     PluginManifest, Room, Shutdown, Subscribe,
 };
 use tokio::{
@@ -29,12 +29,12 @@ use tokio::{
 };
 use tracing::instrument::WithSubscriber;
 
-const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND);
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND, "noticer");
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "noticer-ext",
-    about = "ICA 外部插件：本地 Webhook 提醒与提问服务"
+    name = "noticer",
+    about = "Shenbot 原生插件：本地 Webhook 提醒与提问服务"
 )]
 struct Cli {
     /// 配置文件路径（兼容 config/noticer.toml）
@@ -284,7 +284,7 @@ impl PluginHandler for Handler {
             .then(|| "Noticer HTTP 监听失败".into())
     }
 
-    async fn on_ready(&self, host: HostClient, ack: HelloAck) {
+    async fn on_ready(&self, host: HostClient, snapshot: HostSnapshot) {
         self.log_layer.attach(host.clone());
 
         if !self.plugin.startup_warnings.is_empty() {
@@ -292,16 +292,15 @@ impl PluginHandler for Handler {
                 count = self.plugin.startup_warnings.len(),
                 "Noticer 配置存在警告"
             );
-        } else {
             for warning in &self.plugin.startup_warnings {
                 tracing::warn!("{warning}");
             }
         }
         self.plugin.runtime.set_ready(
             Arc::new(host.clone()),
-            ack.self_id,
-            ack.connection,
-            ack.rooms,
+            snapshot.self_id,
+            snapshot.connection,
+            snapshot.rooms,
         );
         self.plugin.start_services(&host).await;
     }

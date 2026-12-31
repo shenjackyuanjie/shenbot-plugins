@@ -1,4 +1,4 @@
-//! ICA 原生插件：合并群门卫（group_door）、Bridge 查询（bridge_query）与自动签到（sign）。
+//! Shenbot 原生插件：群门卫（group_door）、Bridge 查询（bridge_query）与自动签到（sign）。
 
 pub mod bridge_query;
 pub mod config;
@@ -11,8 +11,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    ConnectionState, HelloAck, HostClient, JoinRequest, NewMessage, PluginHandler, PluginManifest,
-    Room, Shutdown, Subscribe,
+    ConnectionState, HostClient, HostSnapshot, JoinRequest, NewMessage, PluginHandler,
+    PluginManifest, Room, Shutdown, Subscribe,
 };
 
 use crate::{config::GroupDoorConfig, sign::SignService, state::RuntimeState};
@@ -20,15 +20,24 @@ use crate::{config::GroupDoorConfig, sign::SignService, state::RuntimeState};
 pub const PLUGIN_ID: &str = "admin";
 pub const PLUGIN_NAME: &str = "群管与签到工具集";
 
-const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/admin");
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/admin", PLUGIN_ID);
 
 pub fn plugin_manifest() -> PluginManifest {
+    let mut commands = bridge_query::COMMANDS.commands();
+    for cmd in sign::COMMANDS.commands() {
+        if !commands.contains(&cmd) {
+            commands.push(cmd);
+        }
+    }
+    if !commands.iter().any(|cmd| UPGRADE.command.starts_with(cmd)) {
+        commands.push(UPGRADE.command.into());
+    }
     PluginManifest {
         id: PLUGIN_ID.into(),
         name: PLUGIN_NAME.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         subscribe: Subscribe {
-            commands: bridge_query::COMMANDS.commands(),
+            commands,
             all_messages: true,
             system_messages: true,
             join_requests: true,
@@ -58,15 +67,15 @@ impl AdminHandler {
 
 #[async_trait]
 impl PluginHandler for AdminHandler {
-    async fn on_ready(&self, host: HostClient, ack: HelloAck) {
+    async fn on_ready(&self, host: HostClient, snapshot: HostSnapshot) {
         self.log_layer.attach(host);
-        self.state.apply_hello_ack(&ack);
+        self.state.apply_snapshot(&snapshot);
         tracing::info!(
             rooms = self.state.room_count(),
             admins = self.state.admin_count(),
             forward_rules = self.state.group_door.request_forwards.len(),
             mute_rules = self.state.group_door.mute_rules.len(),
-            "admin-ext 已就绪"
+            "admin 已就绪"
         );
     }
 
@@ -92,6 +101,12 @@ impl PluginHandler for AdminHandler {
         }
     }
 
+    async fn on_system_message(&self, host: HostClient, message: NewMessage) {
+        if !self.sign.is_stopped() {
+            group_door::handle_message(&self.state, &host, &message).await;
+        }
+    }
+
     async fn on_message(&self, host: HostClient, message: NewMessage) {
         if self.sign.is_stopped() || UPGRADE.handle(&host, &message).await {
             return;
@@ -105,7 +120,7 @@ impl PluginHandler for AdminHandler {
         tracing::info!(
             reason = ?shutdown.reason,
             grace_ms = shutdown.grace_ms,
-            "admin-ext 收到停机信号"
+            "admin 收到停机信号"
         );
         self.sign.shutdown_and_wait().await;
     }

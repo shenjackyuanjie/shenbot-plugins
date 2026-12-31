@@ -5,8 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use ext_common::dsh::{is_valid_http_proxy, resolve_dsh_credentials_path};
 use serde::Deserialize;
-use url::Url;
 
 #[derive(Deserialize)]
 struct ConfigFile {
@@ -93,58 +93,6 @@ impl Settings {
     pub fn resolve_dsh_credentials_path(&self) -> PathBuf {
         resolve_dsh_credentials_path(&self.dsh_home)
     }
-}
-
-pub fn resolve_dsh_credentials_path(dsh_home: &str) -> PathBuf {
-    let base = if !dsh_home.trim().is_empty() {
-        expand_env_and_tilde(dsh_home.trim())
-    } else if let Ok(env_home) = std::env::var("DSH_HOME") {
-        if !env_home.trim().is_empty() {
-            expand_env_and_tilde(env_home.trim())
-        } else {
-            default_dsh_dir()
-        }
-    } else {
-        default_dsh_dir()
-    };
-    base.join(".credentials.yaml")
-}
-
-pub fn is_valid_http_proxy(proxy: &str) -> bool {
-    let Ok(parsed) = Url::parse(proxy) else {
-        return false;
-    };
-    matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some()
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
-        && parsed.port_or_known_default().is_some()
-        && parsed.port().is_some()
-}
-
-fn default_dsh_dir() -> PathBuf {
-    user_home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".dsh")
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    if cfg!(unix) {
-        return std::env::home_dir().filter(|p| !p.as_os_str().is_empty());
-    }
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-fn expand_env_and_tilde(raw: &str) -> PathBuf {
-    if (raw.starts_with("~/") || raw.starts_with("~\\") || raw == "~")
-        && let Some(home) = user_home_dir()
-    {
-        return home.join(raw[1..].trim_start_matches(['/', '\\']));
-    }
-    PathBuf::from(raw)
 }
 
 #[cfg(test)]

@@ -1,14 +1,9 @@
 //! DSH Codex 订阅读取、官方额度查询、OpenAI 用量段与两分钟轮询阈值计算。
 
-use std::{
-    collections::BTreeMap,
-    fmt,
-    io::Read,
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, fmt, path::Path, time::Duration};
 
 use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Utc};
+pub use ext_common::dsh::{DshLogin as Login, now_unix_secs};
 use reqwest::{Client, Proxy, redirect::Policy};
 use serde_json::Value;
 
@@ -21,7 +16,6 @@ const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const OPENAI_COSTS_URL: &str = "https://api.openai.com/v1/organization/costs";
 const OPENAI_SPEND_LIMIT_URL: &str = "https://api.openai.com/v1/organization/spend_limit";
 const OPENAI_USAGE_CACHE_SECONDS: f64 = 300.0;
-const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const LOGIN_HELP: &str = "请启动 DSH，在「设置 → Codex 订阅」刷新额度或重新登录后再试。";
 
@@ -50,19 +44,6 @@ impl QueryError {
 impl fmt::Display for QueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
-    }
-}
-
-#[derive(Clone)]
-pub struct Login {
-    pub access: String,
-    pub account_id: String,
-    pub owner_id: String,
-}
-
-impl fmt::Debug for Login {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Login").finish_non_exhaustive()
     }
 }
 
@@ -98,191 +79,18 @@ impl UsageCache {
     }
 }
 
-pub fn now_unix_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
-}
-
 pub fn read_login(settings: &Settings) -> Result<Login, QueryError> {
     let path = settings.resolve_dsh_credentials_path();
     read_login_from_path(&path, now_unix_secs(), &settings.dsh_account_email)
 }
 
-/// 读取 DSH 账号库。`pinned_email` 非空时只按 `credential.email` 匹配（忽略首尾空白与 ASCII 大小写）
-/// 并固定使用该账号；为空时沿用 `activeId`。两种模式失败后都不会回退到其他账号。
+/// 读取 DSH 账号库（复用 `ext_common::dsh` 实现）。
 pub fn read_login_from_path(
     path: &Path,
     now_secs: f64,
     pinned_email: &str,
 ) -> Result<Login, QueryError> {
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(QueryError::new(
-                "未找到 DSH 登录文件，请检查插件的 dsh_home 配置。",
-            ));
-        }
-        Err(_) => {
-            return Err(QueryError::new(
-                "暂时无法读取 DSH 登录文件，请稍后重试并检查文件权限。",
-            ));
-        }
-    };
-    let mut raw = Vec::new();
-    if file
-        .take((MAX_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut raw)
-        .is_err()
-    {
-        return Err(QueryError::new(
-            "暂时无法读取 DSH 登录文件，请稍后重试并检查文件权限。",
-        ));
-    }
-    if raw.len() > MAX_FILE_BYTES {
-        return Err(QueryError::new(
-            "DSH 登录文件超出大小限制，请检查 dsh_home 配置。",
-        ));
-    }
-    let text = String::from_utf8(raw)
-        .map_err(|_| QueryError::new("暂时无法读取 DSH 登录文件，请稍后重试并检查文件权限。"))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let data: serde_norway::Value = serde_norway::from_str(text)
-        .map_err(|_| QueryError::new("暂时无法读取 DSH 登录文件，请稍后重试并检查文件权限。"))?;
-
-    let root = data
-        .as_mapping()
-        .ok_or_else(|| QueryError::new("DSH 登录文件格式不兼容，请更新查询插件。"))?;
-    if root.get("version").and_then(|v| v.as_i64()) != Some(1) {
-        return Err(QueryError::new("DSH 登录文件格式不兼容，请更新查询插件。"));
-    }
-    let record = root
-        .get("records")
-        .and_then(|v| v.as_mapping())
-        .and_then(|m| m.get("codex-subscription/accounts"))
-        .ok_or_else(|| QueryError::new(format!("DSH 尚无 Codex 订阅账号库。{LOGIN_HELP}")))?;
-    let rec_map = record
-        .as_mapping()
-        .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
-    if rec_map.get("kind").and_then(|v| v.as_str()) != Some("grant") {
-        return Err(QueryError::new(
-            "DSH Codex 账号库格式不兼容，请更新查询插件。",
-        ));
-    }
-    let payload = rec_map
-        .get("payload")
-        .and_then(|v| v.as_mapping())
-        .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
-    if payload.get("version").and_then(|v| v.as_i64()) != Some(1) {
-        return Err(QueryError::new(
-            "DSH Codex 账号库格式不兼容，请更新查询插件。",
-        ));
-    }
-    let accounts = payload
-        .get("accounts")
-        .and_then(|v| v.as_sequence())
-        .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
-
-    let pinned_email = pinned_email.trim();
-    let pinned = !pinned_email.is_empty();
-    let selected: Vec<&serde_norway::Mapping> = if pinned {
-        accounts
-            .iter()
-            .filter_map(|v| v.as_mapping())
-            .filter(|account| {
-                account
-                    .get("credential")
-                    .and_then(|v| v.as_mapping())
-                    .and_then(|cred| cred.get("email"))
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|email| email.trim().eq_ignore_ascii_case(pinned_email))
-            })
-            .collect()
-    } else {
-        let active_id = payload
-            .get("activeId")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| QueryError::new("DSH Codex 账号库格式不兼容，请更新查询插件。"))?;
-        accounts
-            .iter()
-            .filter_map(|v| v.as_mapping())
-            .filter(|m| m.get("id").and_then(|v| v.as_str()) == Some(active_id))
-            .collect()
-    };
-    if selected.len() != 1 {
-        let message = if pinned {
-            if selected.is_empty() {
-                "DSH 账号库中未找到 dsh_account_email 配置的账号，请检查该配置或 DSH 账号库。"
-            } else {
-                "DSH 账号库中有多个账号使用 dsh_account_email 配置的邮箱，无法确定要查询哪一个。"
-            }
-        } else {
-            "DSH 当前 Codex 账号不可用，请在 DSH 中重新选择账号。"
-        };
-        return Err(QueryError::new(message));
-    }
-    let account = selected[0];
-    let incomplete = |with_help: bool| -> QueryError {
-        let who = if pinned {
-            "DSH 配置账号"
-        } else {
-            "DSH 当前账号"
-        };
-        let message = if with_help {
-            format!("{who}的 Codex 登录态不完整。{LOGIN_HELP}")
-        } else {
-            format!("{who}的 Codex 登录态不完整。")
-        };
-        QueryError::new(message)
-    };
-    let cred = account
-        .get("credential")
-        .and_then(|v| v.as_mapping())
-        .ok_or_else(|| incomplete(true))?;
-    if cred.get("type").and_then(|v| v.as_str()) != Some("oauth") {
-        return Err(incomplete(true));
-    }
-    let access = cred
-        .get("access")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| incomplete(true))?;
-    let account_id = cred
-        .get("accountId")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| incomplete(true))?;
-    let expires = cred
-        .get("expires")
-        .and_then(yaml_f64)
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| incomplete(true))?;
-    if expires <= now_secs * 1000.0 {
-        let message = if pinned {
-            format!("DSH 配置账号的 Codex 登录已过期。{LOGIN_HELP}")
-        } else {
-            format!("DSH 的 Codex 登录已过期。{LOGIN_HELP}")
-        };
-        return Err(QueryError::new(message));
-    }
-    let owner_id = account
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or(account_id)
-        .to_owned();
-    Ok(Login {
-        access: access.to_owned(),
-        account_id: account_id.to_owned(),
-        owner_id,
-    })
-}
-
-fn yaml_f64(value: &serde_norway::Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_i64().map(|n| n as f64))
-        .or_else(|| value.as_u64().map(|n| n as f64))
+    ext_common::dsh::read_login_from_path(path, now_secs, pinned_email).map_err(QueryError::new)
 }
 
 fn parse_retry_after(raw: Option<&str>, now_secs: f64) -> f64 {

@@ -8,7 +8,7 @@ use clap::Parser;
 use crate::Settings;
 
 #[derive(Parser)]
-#[command(name = "namer-ext", about = "ICA 名竞小工具")]
+#[command(name = "namer", about = "Shenbot 原生插件：名竞小工具")]
 struct Args {
     /// 原插件 namer.toml 的路径。
     #[arg(long, conflicts_with = "config_dir")]
@@ -37,7 +37,7 @@ impl Default for Settings {
 }
 
 pub(super) fn load(args: Vec<OsString>) -> Result<Settings> {
-    let args = Args::try_parse_from(std::iter::once(OsString::from("namer-ext")).chain(args))?;
+    let args = Args::try_parse_from(std::iter::once(OsString::from("namer")).chain(args))?;
     let path = args
         .config
         .or_else(|| args.config_dir.map(|dir| dir.join("namer.toml")));

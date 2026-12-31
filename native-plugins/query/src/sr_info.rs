@@ -2,7 +2,10 @@
 
 use std::{collections::HashSet, sync::LazyLock};
 
-use ica_ext_sdk::NewMessage;
+use ica_ext_sdk::{
+    NewMessage,
+    commands::{Command, CommandRegistry},
+};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
@@ -141,37 +144,47 @@ pub fn parse_message(msg: &NewMessage) -> Option<SrAction> {
     parse_content(&msg.content)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SrRoute {
+    Help,
+    Last,
+    LastShip,
+    LastSave,
+    Info,
+}
+
+pub const COMMANDS: CommandRegistry<SrRoute> = CommandRegistry::new(&[
+    Command::new(CMD_PREFIX, SrRoute::Help).aliases(&[HELP_CMD]),
+    Command::new(LAST_CMD, SrRoute::Last),
+    Command::new(LAST_SHIP_CMD, SrRoute::LastShip),
+    Command::new(LAST_SAVE_CMD, SrRoute::LastSave),
+    Command::new(INFO_CMD, SrRoute::Info),
+]);
+
 pub fn parse_content(content: &str) -> Option<SrAction> {
     if content.starts_with(CMD_PREFIX) {
-        let trimmed = content.trim();
-        if trimmed == LAST_SHIP_CMD {
-            return Some(SrAction::Last { path: "ship" });
-        }
-        if trimmed == LAST_SAVE_CMD {
-            return Some(SrAction::Last { path: "save" });
-        }
-        if trimmed == LAST_CMD {
-            return Some(SrAction::Last { path: "data" });
-        }
-        if trimmed == HELP_CMD || trimmed == CMD_PREFIX {
-            return Some(SrAction::Help);
-        }
-        if content.starts_with(INFO_CMD) {
-            let parts: Vec<&str> = content.split_whitespace().collect();
-            if parts.len() != 3 || parts[0] != CMD_PREFIX || parts[1] != "info" {
-                return Some(SrAction::UsageError(format!(
-                    "用法：{INFO_CMD} <ID>，例如 /sr info 123456"
-                )));
+        let hit = COMMANDS.resolve(content.trim())?;
+        return match hit.action {
+            SrRoute::Help if hit.rest.is_empty() => Some(SrAction::Help),
+            SrRoute::Last if hit.rest.is_empty() => Some(SrAction::Last { path: "data" }),
+            SrRoute::LastShip if hit.rest.is_empty() => Some(SrAction::Last { path: "ship" }),
+            SrRoute::LastSave if hit.rest.is_empty() => Some(SrAction::Last { path: "save" }),
+            SrRoute::Info => {
+                let mut parts = hit.rest.split_whitespace();
+                let (Some(ship_id), None) = (parts.next(), parts.next()) else {
+                    return Some(SrAction::UsageError(format!(
+                        "用法：{INFO_CMD} <ID>，例如 /sr info 123456"
+                    )));
+                };
+                if !ship_id.chars().all(|c| c.is_ascii_digit()) {
+                    return Some(SrAction::UsageError("ID 必须是数字".to_owned()));
+                }
+                Some(SrAction::Info {
+                    ship_id: ship_id.to_owned(),
+                })
             }
-            let ship_id = parts[2];
-            if !ship_id.chars().all(|c| c.is_ascii_digit()) {
-                return Some(SrAction::UsageError("ID 必须是数字".to_owned()));
-            }
-            return Some(SrAction::Info {
-                ship_id: ship_id.to_owned(),
-            });
-        }
-        return None;
+            _ => None,
+        };
     }
 
     let ship_ids = extract_ship_ids(content);

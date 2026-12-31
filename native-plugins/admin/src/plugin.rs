@@ -8,7 +8,7 @@ use crate::{
 use clap::Parser;
 
 #[derive(Parser, Debug)]
-#[command(name = "admin-ext", about = "ICA 外部插件：群门卫、签到与 Bridge 管理")]
+#[command(name = "admin", about = "Shenbot 原生插件：群门卫、签到与 Bridge 管理")]
 struct Cli {
     /// group_door 配置文件路径（例如 config/group_door.toml）
     #[arg(long)]

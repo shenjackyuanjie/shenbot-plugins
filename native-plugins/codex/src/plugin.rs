@@ -21,19 +21,16 @@ use async_trait::async_trait;
 use clap::Parser;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    ConnectionState, HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, SdkError,
+    ConnectionState, HostClient, HostSnapshot, NewMessage, PluginHandler, PluginManifest, SdkError,
     SendMessage, Shutdown, Subscribe,
 };
-use tokio::{
-    sync::{Mutex, RwLock},
-    task::JoinSet,
-};
+use tokio::sync::{Mutex, RwLock};
 use tracing::instrument::WithSubscriber;
 
-const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND);
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!(commands::COMMAND, "codex");
 
 #[derive(Parser, Debug)]
-#[command(name = "codex-ext", about = "ICA 外部插件：Codex 订阅额度")]
+#[command(name = "codex", about = "Shenbot 原生插件：Codex 订阅额度")]
 struct Cli {
     /// 配置文件路径（支持原 config/codex.toml 的 [main] 结构）
     #[arg(long)]
@@ -241,29 +238,47 @@ impl CodexPlugin {
 struct Handler {
     plugin: Arc<CodexPlugin>,
     log_layer: HostLogLayer,
-    polling: Mutex<JoinSet<()>>,
 }
 
 #[async_trait]
 impl PluginHandler for Handler {
-    async fn on_ready(&self, host: HostClient, ack: HelloAck) {
+    fn register_services(&self, services: &mut ica_ext_sdk::Services) -> Result<(), &'static str> {
+        let plugin = Arc::downgrade(&self.plugin);
+        services.provide(ext_common::ServiceStatus(Box::new(move || {
+            let Some(plugin) = plugin.upgrade() else {
+                return "已退场".into();
+            };
+            format!(
+                "允许 {} 群，告警 {} 群",
+                plugin.settings.allowed_groups.len(),
+                plugin.settings.alert_groups.len(),
+            )
+        })))
+    }
+
+    async fn on_ready(&self, host: HostClient, snapshot: HostSnapshot) {
         self.log_layer.attach(host.clone());
-        *self.plugin.connection.write().await = ack.connection;
-        let mut polling = self.polling.lock().await;
+        *self.plugin.connection.write().await = snapshot.connection;
         let plugin = self.plugin.clone();
-        if plugin.settings.alert_groups.is_empty() || plugin.is_stopped() || !polling.is_empty() {
+        if plugin.settings.alert_groups.is_empty() || plugin.is_stopped() {
             return;
         }
-        polling.spawn(
-            async move {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                while !plugin.is_stopped() {
-                    plugin.poll_once(&host).await;
-                    tokio::time::sleep(Duration::from_secs(POLL_SECONDS)).await;
+        let worker_host = host.clone();
+        if host
+            .spawn(
+                async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    while !plugin.is_stopped() {
+                        plugin.poll_once(&worker_host).await;
+                        tokio::time::sleep(Duration::from_secs(POLL_SECONDS)).await;
+                    }
                 }
-            }
-            .with_current_subscriber(),
-        );
+                .with_current_subscriber(),
+            )
+            .is_err()
+        {
+            tracing::warn!("codex：启动额度轮询任务失败");
+        }
     }
 
     async fn on_connection_state(&self, _host: HostClient, state: ConnectionState) {
@@ -302,7 +317,6 @@ impl PluginHandler for Handler {
             "codex：收到停机通知，等待在途任务完成"
         );
         self.plugin.stopped.store(true, Ordering::Release);
-        self.polling.lock().await.shutdown().await;
     }
 }
 
@@ -326,12 +340,5 @@ pub fn build_plugin(
         },
     };
     let plugin = CodexPlugin::new(Arc::new(settings));
-    Ok((
-        manifest,
-        Handler {
-            plugin,
-            log_layer,
-            polling: Mutex::new(JoinSet::new()),
-        },
-    ))
+    Ok((manifest, Handler { plugin, log_layer }))
 }

@@ -10,7 +10,7 @@ use std::{ffi::OsString, path::PathBuf, sync::Mutex, time::Duration};
 use anyhow::Result;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    ConnectionState, HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, SdkError,
+    ConnectionState, HostClient, HostSnapshot, NewMessage, PluginHandler, PluginManifest, SdkError,
     SendMessage, Shutdown, Subscribe, async_trait,
     commands::{Command, CommandRegistry},
 };
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/namer");
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/namer", "namer");
 const ARCHIVE_FAILED: &str = "记录服务不可用，请联系管理员检查配置。";
 
 #[derive(Clone, Deserialize)]
@@ -202,10 +202,23 @@ impl Request<'_> {
 
 #[async_trait]
 impl PluginHandler for Handler {
-    async fn on_ready(&self, host: HostClient, ack: HelloAck) {
+    fn register_services(&self, services: &mut ica_ext_sdk::Services) -> Result<(), &'static str> {
+        let max_concurrent = self.cfg.max_concurrent;
+        let telemetry = self.cfg.telemetry && !self.cfg.pg_connection.trim().is_empty();
+        services.provide(ext_common::ServiceStatus(Box::new(move || {
+            let archive = if telemetry {
+                "已启存档"
+            } else {
+                "未存档"
+            };
+            format!("并发上限 {max_concurrent}，{archive}")
+        })))
+    }
+
+    async fn on_ready(&self, host: HostClient, snapshot: HostSnapshot) {
         self.log_layer.attach(host);
-        let mut state = ack.connection;
-        state.account = state.account.or(ack.self_id);
+        let mut state = snapshot.connection;
+        state.account = state.account.or(snapshot.self_id);
         *self.connection.lock().unwrap() = state;
         if self.cfg.telemetry && self.cfg.pg_connection.trim().is_empty() {
             tracing::warn!("namer：未配置 pg_connection，当前不保存请求");

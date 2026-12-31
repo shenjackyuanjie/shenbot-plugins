@@ -12,19 +12,19 @@ use async_trait::async_trait;
 use clap::Parser;
 use ext_common::HostLogLayer;
 use ica_ext_sdk::{
-    HelloAck, HostClient, NewMessage, PluginHandler, PluginManifest, SendMessage, Shutdown,
+    HostClient, HostSnapshot, NewMessage, PluginHandler, PluginManifest, SendMessage, Shutdown,
     Subscribe,
 };
 use reqwest::Client;
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 
-const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/query");
+const UPGRADE: ext_common::Upgrade = ext_common::upgrade!("/query", "query");
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "query-ext",
-    about = "ICA 外部插件：SimpleRockets 与鸿蒙应用市场信息查询"
+    name = "query",
+    about = "Shenbot 原生插件：SimpleRockets 与鸿蒙应用市场信息查询"
 )]
 struct Cli {
     /// 配置目录（自动读取其中的 sr_info.toml 与 hm_market.toml）
@@ -102,12 +102,12 @@ impl PluginHandler for Handler {
         })))
     }
 
-    async fn on_ready(&self, host: HostClient, _ack: HelloAck) {
+    async fn on_ready(&self, host: HostClient, _snapshot: HostSnapshot) {
         self.log_layer.attach(host);
         for warning in &self.plugin.startup_warnings {
             tracing::warn!("{warning}");
         }
-        tracing::info!("query-ext 已就绪");
+        tracing::info!("query 已就绪");
     }
 
     async fn on_message(&self, host: HostClient, msg: NewMessage) {
@@ -156,7 +156,7 @@ impl PluginHandler for Handler {
         tracing::info!(
             ?shutdown.reason,
             grace_ms = shutdown.grace_ms,
-            "query-ext：收到停机通知，等待在途查询完成"
+            "query：收到停机通知，等待在途查询完成"
         );
         self.plugin.stopped.store(true, Ordering::Release);
     }

@@ -3,7 +3,7 @@ use std::{
     sync::Mutex,
 };
 
-use ica_ext_sdk::{ConnectionState, HelloAck, Room};
+use ica_ext_sdk::{ConnectionState, HostSnapshot, Room};
 
 use crate::config::GroupDoorConfig;
 
@@ -52,14 +52,14 @@ impl RuntimeState {
         }
     }
 
-    pub fn apply_hello_ack(&self, ack: &HelloAck) {
+    pub fn apply_snapshot(&self, snapshot: &HostSnapshot) {
         {
             let mut admins = self.admins.lock().unwrap_or_else(|e| e.into_inner());
             admins.clear();
-            admins.extend(ack.admin_list.iter().copied());
+            admins.extend(snapshot.admin_list.iter().copied());
         }
-        self.set_rooms(ack.rooms.clone());
-        self.set_connection(ack.connection.clone());
+        self.set_rooms(snapshot.rooms.clone());
+        self.set_connection(snapshot.connection.clone());
     }
 
     pub fn set_rooms(&self, rooms: Vec<Room>) {
@@ -103,13 +103,6 @@ impl RuntimeState {
 
     pub fn admin_count(&self) -> usize {
         self.admins.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
-
-    pub fn connection_snapshot(&self) -> ConnectionState {
-        self.connection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     pub fn mark_join_notice_if_new(&self, room_id: i64, msg_id: &str) -> bool {
