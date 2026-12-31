@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from plugins import namerena
+from tools import namerena
 
 
 def run_command(content):

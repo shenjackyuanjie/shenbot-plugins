@@ -7,8 +7,6 @@ from typing import TYPE_CHECKING, List
 import requests
 from shenbot_api import ConfigStorage, PluginManifest
 
-# import PIL
-
 if TYPE_CHECKING:
     from ica_typing import (
         IcaClient,

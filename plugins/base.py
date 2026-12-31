@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import io
-
-# import time
-import psutil
 import platform
-
-# from pathlib import Path
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
-# from PIL import Image, ImageDraw, ImageFont
+
+import psutil
 
 if TYPE_CHECKING:
     from ica_typing import IcaClient, IcaNewMessage

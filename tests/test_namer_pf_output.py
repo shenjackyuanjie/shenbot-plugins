@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from plugins import namerena
+from tools import namerena
 
 # isort: split
 # 插件先建立 support 导入根，避免排序反转后独立运行失败。

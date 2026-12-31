@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
-from plugins import namerena
+from tools import namerena
 
 # isort: split
 # 插件入口先建立导入根与本轮 support；顺序不能由排序器反转。

@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING
 
 from shenbot_api import ConfigStorage, PluginManifest, warn
 
-if str(Path(__file__).parent.absolute()) not in sys.path:
-    sys.path.append(str(Path(__file__).parent.absolute()))
+_PLUGINS_DIR = Path(__file__).resolve().parents[1] / "plugins"
+if str(_PLUGINS_DIR) not in sys.path:
+    sys.path.append(str(_PLUGINS_DIR))
 
 # 宿主只替换插件入口。导入前清理自家 support，旧后台线程仍持有旧模块对象。
 for _module_name in list(sys.modules):
@@ -92,7 +93,7 @@ if TYPE_CHECKING:
 
 VERSION = "0.13.0"
 # JS 运行时、tswn 二进制与名字/技能数据都收在 support 包里，入口只留控制逻辑。
-SUPPORT_DIR = Path(__file__).resolve().parent / "namerena_support"
+SUPPORT_DIR = _PLUGINS_DIR / "namerena_support"
 
 CMD_PREFIX = "/namer"
 

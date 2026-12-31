@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from plugins import namerena
+from tools import namerena
 
 
 class MemoryArchive:

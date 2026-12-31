@@ -563,13 +563,6 @@ class IcaClient:
         """查询当前仍处于禁言中的群成员；失败时抛出 RuntimeError。"""
         ...
 
-    # @staticmethod
-    # async def send_message_a(client: "IcaClient", message: SendMessage) -> bool:
-    #     """
-    #     仅作占位, 不能使用
-    #     (因为目前来说, rust调用 Python端没法启动一个异步运行时
-    #     所以只能 tokio::task::block_in_place 转换成同步调用)
-    #     """
     def send_message(self, message: IcaSendMessage) -> bool:
         """发送请求被传输层受理时返回 True，不代表 QQ 最终发送成功。"""
         ...

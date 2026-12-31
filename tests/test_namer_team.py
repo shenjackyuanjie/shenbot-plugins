@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from plugins import namerena
+from tools import namerena
 
 FIRST = "大家好啊，我是媒莺旷籍@otto"
 SECOND = "大家好啊，我是婪蛤渤泪@otto"
