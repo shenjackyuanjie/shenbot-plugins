@@ -2491,19 +2491,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shenctl"
-version = "0.10.0"
-dependencies = [
- "anyhow",
- "clap",
- "fs2",
- "hex",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

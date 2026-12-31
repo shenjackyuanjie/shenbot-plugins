@@ -1,5 +1,6 @@
 """离线验收原生版：只复制测试需要的库，不使用用户清单、账号或 Bridge。"""
 
+import argparse
 import base64
 import hashlib
 import json
@@ -227,7 +228,7 @@ def check_services(c):
     assert result["content"] == "member" and result["replyMessage"]["_id"] == "probe"
 
 
-def verify(p, s, td, suffix):
+def verify(p, s, td, suffix, check_upgrade):
     c = Bridge(s)
     time.sleep(0.25)
 
@@ -276,6 +277,14 @@ def verify(p, s, td, suffix):
             name in maps for name in ("/query-", "/namer-", "/admin-", "libshen_engine")
         )
     print("内置管理防自锁、停用与恢复通过")
+    if check_upgrade:
+        # 只在临时发布副本中重建 Query，不拉取 Git、不替换原发布目录。
+        assert "正在从本地源码构建 query" in ask("/query upgrade")
+        c.c.settimeout(90)
+        result = c.take()["content"]
+        c.c.settimeout(6)
+        assert "构建成功，宿主已受理热重载" in result, result
+        print("从 Bot 发布目录定位业务仓、重建和受理自重载通过")
     check_services(c)
     for gen in range(2):
         pending = {
@@ -317,13 +326,16 @@ def verify(p, s, td, suffix):
     c.drop("close")
 
 
-def run(dist, td, s):
+def run(dist, td, s, check_upgrade):
     windows = os.name == "nt"
     suffix = ".dll" if windows else ".so"
     app = "shenbot.exe" if windows else "shenbot"
     for pattern in (app, "*shen_engine" + suffix, "*std-*" + suffix):
         for src in dist.glob(pattern):
             shutil.copy2(src, td / src.name)
+    if check_upgrade:
+        tool = "shenctl.exe" if windows else "shenctl"
+        shutil.copy2(dist / tool, td / tool)
     cfg = []
     units = [("query", "overlap"), ("namer", "serial"), ("admin", "serial")]
     if (dist / f"ds_monitor{suffix}").is_file():
@@ -353,6 +365,7 @@ def run(dist, td, s):
                 f'library="{name}{suffix}"',
                 "args=" + json.dumps(args),
                 "enabled=true",
+                f"allow_self_reload={str(check_upgrade and name == 'query').lower()}",
                 f'reload_mode="{mode}"',
             ]
         )
@@ -384,12 +397,13 @@ def run(dist, td, s):
     with subprocess.Popen(
         [td / app, "-c", "fixture.toml"],
         cwd=td,
+        env={**os.environ, "CARGO_NET_OFFLINE": "true"},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ) as p:
         try:
-            verify(p, s, td, suffix)
+            verify(p, s, td, suffix, check_upgrade)
         finally:
             if p.poll() is None:
                 if windows:
@@ -407,5 +421,14 @@ def run(dist, td, s):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, listener() as sock:
-        run(Path(sys.argv[1] if len(sys.argv) > 1 else "target/dist"), Path(tmp), sock)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dist", nargs="?", type=Path, default=Path("target/dist"))
+    parser.add_argument(
+        "--check-upgrade",
+        action="store_true",
+        help="在 Bot 的 target 下验证本地单库构建与自重载",
+    )
+    options = parser.parse_args()
+    parent = options.dist.resolve().parent if options.check_upgrade else None
+    with tempfile.TemporaryDirectory(dir=parent) as tmp, listener() as sock:
+        run(options.dist.resolve(), Path(tmp), sock, options.check_upgrade)

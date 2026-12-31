@@ -6,15 +6,14 @@
 
 ## 构建与授权
 
-在 `native-plugins` 工作区构建。默认不要求本机有 `web_craw`：未设置 `DS_MONITOR_SOURCE` 时 `AVAILABLE == false`，工厂明确返回错误，不能把此产物当作已接入的监测插件。设置后须**重新构建**，运行时设置该变量无效。
+在 `ica-bot` 根目录构建。默认不要求本机有 `web_craw`：未设置 `DS_MONITOR_SOURCE` 时 `AVAILABLE == false`，工厂明确返回错误，不能把此产物当作已接入的监测插件。设置后须**重新构建**，运行时设置该变量无效。
 
 ```powershell
 # $sourceRoot 由本机指定，指向受信任的 web_craw 0.7.7 源码根目录。
 $env:DS_MONITOR_SOURCE = (Resolve-Path -LiteralPath $sourceRoot).Path
-cargo check -j 2 --offline --locked -p ds-monitor-ext
-cargo test -j 2 --offline --locked -p ds-monitor-ext
+cargo test --manifest-path ../ica-plugin/native-plugins/Cargo.toml -j 2 --locked -p ds-monitor-ext
 cargo run --locked -p shenctl -- build --monitor-source $env:DS_MONITOR_SOURCE
-python -B tests/single_bot.py target/dist
+python -B ../ica-plugin/native-plugins/tests/single_bot.py target/dist
 ```
 
 发布时，在同一环境下按共享宿主的锁步构建流程生成引擎、宿主、业务动态库和清单，不要把单独编译的库混入另一组产物。另行准备来自同一受信版本的 `ds-monitor` 业务程序；本包不构建或更新它。
@@ -34,7 +33,7 @@ reload_mode = "serial"
 allow_self_reload = false
 drain_timeout_ms = 120000
 args = [
-    "--monitor-dir", "monitor-sandbox",
+    "--monitor-dir", "../ica-plugin/native-plugins/monitor-sandbox",
     "--worker-binary", "target/release/ds-monitor-copy.exe",
     "--config", "monitor-test.toml",
     "--state-file", ".ds-monitor-tmp/ica-state.json",

@@ -11,7 +11,7 @@
 
 ## 0.10 单进程原生插件
 
-在 `native-plugins` 执行 `cargo run --locked -p shenctl -- build`。管理、查询、额度、绘图、提醒、名竞和可选监测统一在 [shared.toml](docs/examples/shared.toml) 注册。只启动发布目录中的 `shenbot`，不要再启动另一份 Bot。详见 [部署与回环验收](docs/shared-host.md)。
+在相邻的 `ica-bot` 根目录执行 `cargo run --locked -p shenctl -- build`。管理、查询、额度、绘图、提醒、名竞和可选监测统一在 [shared.toml](docs/examples/shared.toml) 注册。只启动发布目录中的 `shenbot`，不要再启动另一份 Bot。详见 [部署与回环验收](docs/shared-host.md)。
 
 ### 原生命令与状态服务
 
@@ -24,7 +24,7 @@ Admin（含群管、查询、签到）、Codex、Image、Noticer、Query（`/sr`
 - `/image upgrade` 从本地源码构建 `image`，成功后请求宿主热重载该插件。`/image upgrade git` 先检查已跟踪文件干净，再对 `ica-plugin` 当前分支执行 `git pull --ff-only --no-rebase`。其他五个前缀相同。
 - Git 模式更新的是本仓库，只发布并重载指定插件，不更新相邻的 `ica-bot`；首次编译请先将相邻 Bot 仓库同步到 0.10 分支。构建失败不重载，不自动回滚已拉取的代码。仅重载现有二进制请用 `/bot-reload-<宿主编号> <插件ID>`。
 - 限宿主管理员直接发送，引用消息和机器人自发消息不会触发。遵循宿主房间限制，`codex` 和 `image` 还要求在各自白名单群内使用。六个插件共用工作区升级锁，冲突时稍后再试。宿主受理不代表新版启动成功，使用 `/bot-ls` 核对。
-- 确保源码和上游可信；升级器自动从当前目录、`./native-plugins` 或发布目录向上定位可信 `native-plugins` 工作区。只有清单中获授 `allow_self_reload = true` 的插件可以发起自升级。
+- 确保源码和上游可信；升级器自动从 Bot 根目录、插件仓根目录、原生工作区或发布目录定位可信 `native-plugins` 工作区。只有清单中获授 `allow_self_reload = true` 的插件可以发起自升级。
 
 ## 插件文档
 

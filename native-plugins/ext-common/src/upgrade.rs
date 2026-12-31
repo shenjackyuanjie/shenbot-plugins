@@ -44,29 +44,29 @@ struct Build {
     _lock: File,
 }
 
-fn is_native_workspace(dir: &Path) -> bool {
-    dir.join("Cargo.toml").is_file()
-        && dir.join("shenctl/Cargo.toml").is_file()
-        && dir.join("host/Cargo.toml").is_file()
+fn native_workspace(dir: &Path) -> Option<PathBuf> {
+    // 即使从 Bot 启动，升级锁与 Git 快进也只作用于业务仓。
+    let candidate = if dir.join("crates/shenctl/Cargo.toml").is_file() {
+        dir.parent()?.join("ica-plugin/native-plugins")
+    } else if dir.join("native-plugins/Cargo.toml").is_file() {
+        dir.join("native-plugins")
+    } else {
+        dir.to_path_buf()
+    };
+    (candidate.join("Cargo.toml").is_file()
+        && candidate.join("host/Cargo.toml").is_file()
+        && candidate.join("engine/Cargo.toml").is_file()
+        && candidate.join("ext-common/Cargo.toml").is_file())
+    .then_some(candidate)
 }
 
-/// 从当前目录、仓库根目录 `./native-plugins` 或发布目录向上定位可信 `native-plugins` 工作区。
+/// 优先使用启动目录；也支持从发布目录启动的实例。
 fn locate_workspace(shared_dir: &Path) -> Option<PathBuf> {
-    if let Ok(cwd) = std::env::current_dir() {
-        if is_native_workspace(&cwd) {
-            return Some(cwd);
-        }
-        let nested = cwd.join("native-plugins");
-        if is_native_workspace(&nested) {
-            return Some(nested);
-        }
-    }
-    for ancestor in shared_dir.ancestors().take(5) {
-        if is_native_workspace(ancestor) {
-            return Some(ancestor.to_path_buf());
-        }
-    }
-    None
+    std::env::current_dir()
+        .ok()
+        .as_deref()
+        .and_then(native_workspace)
+        .or_else(|| shared_dir.ancestors().take(5).find_map(native_workspace))
 }
 
 impl Build {
