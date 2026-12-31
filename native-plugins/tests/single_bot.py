@@ -253,6 +253,13 @@ def verify(p, s, td, suffix):
     ), plugins
     assert "[失败]" not in plugins, plugins
     client = re.search(r"shenbot v[^\n]+-([0-9]{6})", plugins)[1]
+    if (td / f"ds_monitor{suffix}").is_file():
+        assert "ds_monitor" in plugins
+        assert "已暂停" in ask("/monitor")
+        assert "单独更新插件与 worker" in ask("/monitor update")
+        assert "重载成功" in ask(f"/bot-reload-{client} ds_monitor")
+        assert "已暂停" in ask("/monitor")
+        print("监测 DLL 挂载、命令回复和串行重载通过")
     assert "常驻" in ask(f"/bot-disable-{client} builtin.admin")
     assert "禁用插件完成" in ask(f"/bot-disable-{client} builtin.info")
     c.msg("disabled", -41, "/bot-rs")
@@ -318,7 +325,25 @@ def run(dist, td, s):
         for src in dist.glob(pattern):
             shutil.copy2(src, td / src.name)
     cfg = []
-    for name, mode in [("query", "overlap"), ("namer", "serial"), ("admin", "serial")]:
+    units = [("query", "overlap"), ("namer", "serial"), ("admin", "serial")]
+    if (dist / f"ds_monitor{suffix}").is_file():
+        units.append(("ds_monitor", "serial"))
+        # 仅用临时空目录和不可执行的 worker 占位符；不得读取真实配置或启动 watch。
+        worker = "ds-monitor.exe" if windows else "ds-monitor"
+        (td / worker).touch()
+        (td / "monitor.toml").touch()
+    for name, mode in units:
+        args = ["--config-dir", "."]
+        if name == "ds_monitor":
+            args = [
+                "--monitor-dir",
+                ".",
+                "--worker-binary",
+                worker,
+                "--config",
+                "monitor.toml",
+                "--start-paused",
+            ]
         for ext in (suffix, suffix + ".json"):
             shutil.copy2(dist / (name + ext), td / (name + ext))
         cfg.extend(
@@ -326,7 +351,7 @@ def run(dist, td, s):
                 "[[plugins]]",
                 f'id="{name}"',
                 f'library="{name}{suffix}"',
-                'args=["--config-dir","."]',
+                "args=" + json.dumps(args),
                 "enabled=true",
                 f'reload_mode="{mode}"',
             ]

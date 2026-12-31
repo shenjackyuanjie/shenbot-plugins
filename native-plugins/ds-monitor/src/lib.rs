@@ -1,4 +1,4 @@
-//! 共享宿主工厂；不加载外仓 CLI 入口。
+//! 未提供源码时拒绝挂载；启用时直接编译 web_craw 的原生插件入口。
 
 #[cfg(not(ds_monitor_source))]
 use std::ffi::OsString;
@@ -26,11 +26,4 @@ pub fn build_plugin(
 }
 
 #[cfg(ds_monitor_source)]
-include!(concat!(env!("OUT_DIR"), "/modules.rs"));
-
-#[cfg(ds_monitor_source)]
-mod shared;
-#[cfg(ds_monitor_source)]
-use shared::Worker;
-#[cfg(ds_monitor_source)]
-pub use shared::build_plugin;
+include!(env!("DS_MONITOR_ENTRY"));

@@ -24,7 +24,6 @@ async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::
     fs::write(dir.path().join("fixture.toml"), "")?;
     let mount = |extra: &[&str]| {
         let mut args: Vec<OsString> = vec![
-            "serve-ica".into(),
             "--start-paused".into(),
             "--monitor-dir".into(),
             dir.path().into(),
@@ -59,14 +58,14 @@ async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::
     handler.on_ready(host.clone(), ack.clone()).await;
     assert!(handler.startup_error().is_none());
     assert!(dir.path().join(".ds-monitor-tmp/ica-state.lock").is_file());
-    let event = serde_json::from_value(json!({
+    let mut event: ica_ext_sdk::NewMessage = serde_json::from_value(json!({
         "room_id": -1, "msg_id": "fixture", "sender_id": 1, "sender_name": "离线测试",
         "role": "admin", "content": "/monitor off", "time_ms": 0,
         "is_from_self": false, "is_admin": false, "is_reply": false, "files": []
     }))?;
     tokio::time::timeout(
         Duration::from_secs(2),
-        handler.on_message(host.clone(), event),
+        handler.on_message(host.clone(), event.clone()),
     )
     .await?;
     let message = frames.try_recv()?;
@@ -74,6 +73,25 @@ async fn paused_mount_owns_lock_and_enforces_admin_before_dispatch() -> anyhow::
     assert_eq!(message.room_id, -1);
     assert!(message.text.unwrap().contains("宿主管理员"));
     assert!(!dir.path().join(".ds-monitor-tmp/ica-state.json").exists());
+    event.is_admin = true;
+    event.content = "/monitor update".into();
+    handler.on_message(host.clone(), event.clone()).await;
+    assert!(
+        frames
+            .try_recv()?
+            .text
+            .unwrap()
+            .contains("单独更新插件与 worker")
+    );
+    event.content = "/monitor".into();
+    handler.on_message(host.clone(), event).await;
+    assert!(
+        frames
+            .try_recv()?
+            .text
+            .unwrap()
+            .contains("看板自动发布：未启用")
+    );
     // 串行热切先构造候选；并发激活则必须报告失败，防止双写。
     let (_, concurrent) = mount(&[])?;
     concurrent.on_ready(host.clone(), ack.clone()).await;

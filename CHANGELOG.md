@@ -3,7 +3,7 @@
 ## 2026-12-31 0.10 深度清理、去耦合与原生插件统一
 
 - **依赖解耦与宿主改进**：断开 `ext-common` 对 `shenctl` 的反向依赖（不再把 CLI 依赖编入常驻 `shen_engine`），升级器自动定位 `native-plugins` 工作区并以逻辑插件 ID 发起构建；抽出共享 `ext_common::dsh` 断开 `image` 对 `codex` 的跨业务插件耦合；`host` 支持 `--help`、启动时自动清理 `.loaded/` 未占用历史影子副本并移除过时保留词；原生宿主和 `ds-monitor` 的 `windows-sys` 直接依赖已统一到 `0.101.0`，Tokio 更新到 `1.55.1`。
-- **DS Monitor 构建**：提供已审核的监测源码时，生成的图片发送代码改用 0.10 SDK 的 `ImageSource::Path`；保留原有源码摘要校验。
+- **DS Monitor 构建**：直接编译 `web_craw` 0.7.7 的原生入口，删除旧 SDK 的源码改写；保留信任清单与摘要验证。原有清单请移除参数中的 `serve-ica`，命令和权限保持 0.10 行为。
 - **原生插件全面对齐 0.10 SDK**：同步 `HostSnapshot`、`Image::from_bytes` 进程内直传（移除 `image` 与 `noticer` 的临时文件/Base64 绕行）与独立 `on_system_message` 回调；修复 `noticer` 启动警告 `if/else` 反转 Bug；`admin` 签到、`noticer` 与 `query` 的 `/sr` 接入 `CommandRegistry`；`codex` 轮询迁移至 `HostClient::spawn`；`codex`、`image`、`namer` 接入 `ServiceStatus` 供 `/admin services` 查询；移除死代码 `build-shared.ps1`、`bootstrap/` 与 `admin::state::connection_snapshot`。
 - **清理停用 Python 插件、破损测试与冗余依赖**：删除全部 9 个 `*.py_disable` 插件、孤立字体 `NotoSansMonoCJKsc-VF.ttf` 与 8 个已失效测试；将旧 `plugins/namerena.py` 移至 `tools/namerena.py` 消除与原生 `namer` 的 ID 冲突；精简 `requirements.txt` 零引用依赖，更新 `shenbot_api.py` 至 `0.10.0` 并清理过时/重复文档。
 

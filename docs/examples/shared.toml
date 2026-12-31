@@ -58,7 +58,7 @@ allow_self_reload = false
 [[plugins]]
 id = "ds_monitor"
 library = "ds_monitor.dll"
-args = ["serve-ica","--monitor-dir","monitor-sandbox","--worker-binary","target/release/ds-monitor.exe","--config","config.toml","--start-paused","--no-analyze"]
+args = ["--monitor-dir","monitor-sandbox","--worker-binary","target/release/ds-monitor.exe","--config","config.toml","--start-paused","--no-analyze"]
 enabled = false
 reload_mode = "serial"
 drain_timeout_ms = 120000
