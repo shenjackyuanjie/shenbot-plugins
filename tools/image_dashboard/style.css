@@ -593,6 +593,31 @@ body:has(dialog[open]) {
 .details a:hover {
   background: #474b51;
 }
+.audit {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.audit summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--accent);
+}
+.audit summary.bad {
+  color: var(--red);
+}
+.audit h4 {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 10px 0 4px;
+}
+.audit p {
+  margin-bottom: 8px;
+  max-height: min(45dvh, 420px);
+  user-select: text;
+}
+.audit .mono {
+  font-family: Consolas, monospace;
+}
 .steps {
   border-left: 2px solid var(--stroke);
   padding-left: 14px;

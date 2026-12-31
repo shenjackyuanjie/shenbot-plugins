@@ -292,6 +292,31 @@ async function refresh(force = true) {
     }
   }
 }
+function requestInfo(step) {
+  const a = step.audit;
+  const box = node("details", "audit");
+  const label = a.decision === "pass" ? "审核通过" : a.decision === "nsfw" ? "已拦截" : "请求详情";
+  box.append(node("summary", a.decision === "nsfw" ? "bad" : "", label + " · 查看原文"));
+  function block(title, text, mono = false) {
+    if (typeof text === "string" && text.trim())
+      box.append(node("h4", "", title), node("p", mono ? "mono" : "", text));
+  }
+  block("审核理由", a.reason);
+  block("本次输入", a.input);
+  if (a.thought) block("思考文本 · 模型返回", a.thought);
+  else if (a.summary?.length) block("思考摘要 · 模型返回", a.summary.join("\n"));
+  else
+    box.append(
+      div("muted", a.thinking === "disabled" ? "本次请求未开启思考模式。" : "该请求未归档可读的思考文本。"),
+    );
+  if (a.effort) box.append(div("muted", "推理强度：" + a.effort));
+  const output = a.text || a.messages?.join("");
+  block("模型最终输出", output);
+  if (a.tool) block("工具调用 · " + a.tool, a.arguments, true);
+  if (a.rewrite && a.rewrite !== output?.trim()) block("归档润色结果", a.rewrite);
+  if (!output && !a.tool && !a.rewrite && !a.reason) box.append(div("muted", "没有可用的模型输出。"));
+  return box;
+}
 function detail(job) {
   const info = div("details", div("row", status(job), span("muted", job.width ? "原图已归档" : "暂无原图")));
   const layout = div("split");
@@ -359,6 +384,8 @@ function detail(job) {
             `${time(step.started_at, true)} · ${modelName(step.provider)} / ${step.model}` +
               (step.http_status ? ` · HTTP ${step.http_status}` : ""),
           ),
+          step.error_code ? div("bad", step.error_code) : "",
+          step.audit ? requestInfo(step) : "",
         ),
       );
     }

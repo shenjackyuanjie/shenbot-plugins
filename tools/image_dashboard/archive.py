@@ -239,9 +239,30 @@ def detail(db, job):
         return None
     for key in ("account", "sender_id", "room_id"):
         row[key] = masked(row[key])
+    # 只返回审核和润色的展示字段，绝不把整个响应、加密字段或图片载荷发给浏览器。
     row["steps"] = db.execute(
         """SELECT provider,stage,model,state,http_status,started_at,finished_at,
-        generation_attempt FROM codex.requests WHERE job_id=%s ORDER BY started_at""",
+        generation_attempt,error_code,
+        CASE WHEN stage IN ('pre_review','rewrite','post_review') THEN
+          jsonb_strip_nulls(jsonb_build_object(
+            'input', request_payload->>'prompt',
+            'thinking', request_payload#>>'{body,thinking,type}',
+            'effort', coalesce(request_payload#>>'{body,reasoning_effort}',request_payload#>>'{body,reasoning,effort}'),
+            'decision', response_payload->>'decision',
+            'reason', response_payload->>'reason',
+            'rewrite', response_payload->>'prompt',
+            'thought', response_payload#>>'{response,choices,0,message,reasoning_content}',
+            'summary', jsonb_path_query_array(response_payload->'response',
+                '$.output[*] ? (@.type == "reasoning").summary[*].text'),
+            'text', response_payload#>>'{response,choices,0,message,content}',
+            'messages', jsonb_path_query_array(response_payload->'response',
+                '$.output[*] ? (@.type == "message").content[*].text'),
+            'tool', coalesce(response_payload#>>'{response,choices,0,message,tool_calls,0,function,name}',
+                jsonb_path_query_first(response_payload->'response','$.output[*] ? (@.type == "function_call").name') #>> '{}'),
+            'arguments', coalesce(response_payload#>>'{response,choices,0,message,tool_calls,0,function,arguments}',
+                jsonb_path_query_first(response_payload->'response','$.output[*] ? (@.type == "function_call").arguments') #>> '{}')
+          )) END AS audit
+        FROM codex.requests WHERE job_id=%s ORDER BY started_at""",
         (job,),
     ).fetchall()
     row["assets"] = db.execute(
