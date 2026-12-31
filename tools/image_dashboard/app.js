@@ -1,5 +1,15 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
+const theme = $("theme");
+function applyTheme(mode) {
+  theme.value = mode === "dark" || mode === "light" ? mode : "auto";
+  document.documentElement.dataset.theme = theme.value;
+}
+applyTheme(localStorage.getItem("theme"));
+theme.onchange = () => {
+  applyTheme(theme.value);
+  localStorage.setItem("theme", theme.value);
+};
 const names = { codex: "Codex", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek" };
 const states = {
   succeeded: "已成功",
@@ -182,9 +192,10 @@ function card(job, i) {
   const photo = div("photo");
   if (hidden) photo.append("预览已隐藏");
   else photo.append(picture("/thumb" + path(job), "已归档图片"));
-  photo.append(
+  const caption = div(
+    "row meta caption",
     span(
-      "tag" + (job.state !== "succeeded" ? " alert" : ""),
+      job.state === "succeeded" ? "good" : "warn",
       job.state === "succeeded" ? "已生成" : states[job.state] + " · 有原图",
     ),
     span("size", `${job.width} × ${job.height}`),
@@ -192,6 +203,7 @@ function card(job, i) {
   const info = div(
     "info",
     div("clip prompt", hidden ? "#" + job.id.slice(0, 8) : job.prompt || "无提示词"),
+    caption,
     div(
       "row meta",
       span("provider " + job.provider, modelName(job.provider)),
