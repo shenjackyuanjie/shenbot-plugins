@@ -13,6 +13,8 @@ pub const IMAGE_HELP: &str = "生图速查\n\
 /image gpt [--max] <描述>：审核润色后等待确认；同条附图或引用图片可改图。\n\
 /image nano [--max] <描述>：Gemini（别名 gemini），--max = 4K + 高思考。\n\
 --res 8K：单独指定 8K，耗时和费用更高；可叠加 --max。\n\
+/image moss [direct] <描述>：MOSS 文生图，仅支持 --size。\n\
+/image diff [direct] [--moss] <描述>：GPT + Gemini 对比，可加 MOSS，各通道分别计费。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
 /image on|off：宿主管理员全局开关生图。\n\
 /image confirm|cancel|status [编号]：确认、取消、查看。\n\
@@ -24,9 +26,13 @@ pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 【生成与确认】\n\
 /image gpt <描述> [参数]：前审 → 润色 → 后审 → 预览，确认后生成。\n\
 /image nano <描述>：Gemini API，别名 gemini，也支持参考图改图。\n\
-/image gpt|nano|gemini direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
+/image moss <描述>：仅文生图，提示词最多 4000 字，关闭 MOSS 自动增强。\n\
+仅支持 --size 宽x高，默认 1024x1024，每边 256–2048 且为 16 的倍数，总像素最多 2097152。\n\
+/image gpt|nano|gemini|moss direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
+/image diff [direct] [--moss] <描述> [--size 宽x高]：GPT + Gemini 共享提示词，--moss 加第三路并禁用参考图。\n\
+对比参数固定；/image confirm <主编号> all 逐路生成并分别计费，也可按各编号单独确认或取消。\n\
 在命令消息里附图或引用带图消息即可改图，合计最多 5 张。\n\
-/image confirm|cancel|status [编号]：确认、取消或查看任务（只有一个待确认任务时可省略编号）。\n\
+/image confirm|cancel|status [编号]：确认、取消或查看任务（仅一个待确认任务时可省略编号，对比确认须指定编号）。\n\
 草稿 10 分钟内有效，按预览中的后端和参数生成。\n\
 【确认前调整】\n\
 /image set [编号] <参数>：在确认前修改指定参数。\n\
@@ -42,7 +48,7 @@ pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 --quality auto/low/medium/high/xhigh/max；--background auto/transparent/opaque。\n\
 --size auto 或 宽x高；尺寸、质量、背景默认 auto。\n\
 Flare：日常高质量生图的最快模型；Sunburst：能力最强的生图与编辑模型，侧重编辑精度。\n\
-【尺寸】\n\
+【GPT 与 Gemini 尺寸】\n\
 推荐 1024x1024、1536x1024、1024x1536 或 auto。\n\
 插件支持每边 512–2048 像素（API 模式还需为 16 的倍数），建议优先用推荐尺寸。\n\
 API 官方还要求比例在 1:3～3:1 之间，且总像素在 655360～8294400 之间。\n\
@@ -54,7 +60,7 @@ API 官方还要求比例在 1:3～3:1 之间，且总像素在 655360～8294400
 实际使用的后端与模型以任务预览为准。\n\
 返回简短速查：/image";
 
-fn check_size(value: &str) -> Option<String> {
+pub(crate) fn check_size(value: &str) -> Option<String> {
     if value == "auto" {
         return None;
     }
@@ -74,7 +80,7 @@ fn check_size(value: &str) -> Option<String> {
 
 fn check_option(flag: &str, value: &str) -> Option<String> {
     match flag {
-        "--size" => check_size(value),
+        // set 在读取任务后才能确定后端，届时再按各自的尺寸规则检查。
         "--quality" => {
             if IMAGE_QUALITIES.contains(&value) {
                 None
@@ -155,6 +161,15 @@ pub enum ImageCommand {
     Switch(bool),
     HelpShort,
     HelpDetailed,
+    Diff {
+        moss: bool,
+        direct: bool,
+        prompt: String,
+        options: BTreeMap<String, String>,
+    },
+    ConfirmAll {
+        prefix: String,
+    },
     Create {
         family: ImageFamily,
         direct: bool,
@@ -190,6 +205,7 @@ pub(crate) enum Action {
     Retry,
     Task(fn(Option<String>) -> ImageCommand),
     Set,
+    Diff,
     Create(ImageFamily),
 }
 
@@ -216,6 +232,8 @@ pub(crate) const COMMANDS: CommandRegistry<Action> = CommandRegistry::new(&[
         Action::Task(|prefix| ImageCommand::Attach { prefix }),
     ),
     Command::new("/image set", Action::Set),
+    Command::new("/image diff", Action::Diff),
+    Command::new("/image moss", Action::Create(ImageFamily::Moss)),
     Command::new("/image gpt", Action::Create(ImageFamily::Gpt)),
     Command::new("/image nano", Action::Create(ImageFamily::Gemini)).aliases(&["/image gemini"]),
 ]);
@@ -241,6 +259,11 @@ fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
             })
         }
         Action::Task(build) => match args.as_slice() {
+            [prefix, "all"] if hit.matched == "/image confirm" && prefix.len() == 8 => {
+                Ok(ImageCommand::ConfirmAll {
+                    prefix: (*prefix).to_owned(),
+                })
+            }
             [] => Ok(build(None)),
             [prefix] if prefix.len() == 8 => Ok(build(Some((*prefix).to_owned()))),
             _ => Err(format!(
@@ -266,14 +289,49 @@ fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
             }
             Ok(ImageCommand::Set { prefix, options })
         }
-        Action::Create(family) => {
+        Action::Create(_) | Action::Diff => {
             let (direct, tokens) = match args.as_slice() {
                 ["direct", rest @ ..] => (true, rest),
                 rest => (false, rest),
             };
-            let (options, prompt) = split_image_options(tokens)?;
+            let diff = matches!(hit.action, Action::Diff);
+            let moss = diff && tokens.contains(&"--moss");
+            let tokens: Vec<_> = tokens
+                .iter()
+                .copied()
+                .filter(|t| !moss || *t != "--moss")
+                .collect();
+            let (options, prompt) = split_image_options(&tokens)?;
             if prompt.is_empty() {
                 return Err(format!("用法：{} [direct] <图片描述>", hit.matched));
+            }
+            let unknown = prompt.split_whitespace().any(|t| t.starts_with("--"));
+            let Action::Create(family) = hit.action else {
+                if unknown || options.keys().any(|k| k != "size") {
+                    return Err(
+                        "对比仅支持 /image diff [direct] [--moss] <描述> [--size 宽x高]。".into(),
+                    );
+                }
+                if let Some(err) = options.get("size").and_then(|s| check_size(s)) {
+                    return Err(err);
+                }
+                if moss {
+                    crate::providers::moss::size(&options)?;
+                }
+                return Ok(ImageCommand::Diff {
+                    moss,
+                    direct,
+                    prompt,
+                    options,
+                });
+            };
+            if family == ImageFamily::Moss {
+                if unknown {
+                    return Err("MOSS 仅支持 --size 宽x高。".into());
+                }
+                crate::providers::moss::size(&options)?;
+            } else if let Some(err) = options.get("size").and_then(|s| check_size(s)) {
+                return Err(err);
             }
             Ok(ImageCommand::Create {
                 family,
@@ -288,6 +346,32 @@ fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_and_batch_charges_require_explicit_opt_in() {
+        let parse = |cmd| parse_command(cmd).unwrap().unwrap();
+        assert!(matches!(
+            parse("/image diff 灯塔"),
+            ImageCommand::Diff {
+                moss: false,
+                direct: false,
+                ..
+            }
+        ));
+        assert!(
+            matches!(parse("/image diff direct --moss 灯塔"), ImageCommand::Diff { moss: true, direct: true, prompt, .. } if prompt == "灯塔")
+        );
+        assert!(matches!(
+            parse("/image confirm 0123abcd"),
+            ImageCommand::Confirm { .. }
+        ));
+        assert!(matches!(
+            parse("/image confirm 0123abcd all"),
+            ImageCommand::ConfirmAll { .. }
+        ));
+        assert!(parse_command("/image retry 0123abcd all").unwrap().is_err());
+    }
+
     #[test]
     fn max_overrides_model_and_quality_regardless_of_order() {
         let ImageCommand::Create {

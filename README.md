@@ -28,7 +28,7 @@ Admin（含群管、查询、签到）、Codex、Image、Noticer、Query（`/sr`
 
 ## 插件文档
 
-- [绘图插件 image](docs/codex-image.md)：`/image gpt` 和 `/image nano`（别名 `/image gemini`）生图与引用改图，审核预览后通过 `/image confirm` 生成。
+- [绘图插件 image](docs/codex-image.md)：`/image gpt` 和 `/image nano`（别名 `/image gemini`）生图与引用改图，审核预览后通过 `/image confirm` 生成。 `/image moss` 纯文生图；`/image diff [--moss] <描述>` 对比多个通道，确认后每路分别计费。
 - [Codex 订阅查询](docs/codex.md)：指定群 `/codex check`，默认只读复用 DSH 当前账号，也可用 `dsh_account_email` 固定查询指定账号，显示套餐、剩余额度与重置时间；每两分钟通过 `HostClient::spawn` 轮询并提醒档位变化与 reset。
 - [DeepSeek 监测](docs/ds-monitor-shared.md)：运行副本、命令、更新回滚与发布熔断。
 - [名竞小工具 namer](docs/namer-commands.md)：命令表、依赖与配置项、`+ol` 导出格式、结构化存档及离线重算。

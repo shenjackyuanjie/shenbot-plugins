@@ -106,6 +106,14 @@ fn http_hint(status: u16) -> Option<(&'static str, &'static str)> {
 
 fn local_hint(code: &str) -> Option<(&'static str, &'static str)> {
     match code {
+        "MOSS_DOWNLOAD_FAILED" => Some((
+            "MOSS 已响应，但未能安全取得 PNG 原图",
+            "本次可能已计费，不会自动重新生成。",
+        )),
+        "INVALID_MOSS_CONFIGURATION" => Some((
+            "MOSS 仅支持纯文字生图",
+            "请检查 moss_api_key、模型、尺寸及提示词长度。",
+        )),
         "GEMINI_AUTH" => Some((
             "Gemini 认证或访问权限不足",
             "请检查 gemini_api_key、项目权限和可用地区。",

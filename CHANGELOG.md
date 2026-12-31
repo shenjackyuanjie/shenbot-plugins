@@ -1,5 +1,9 @@
 # 插件市场更新日志
 
+## 2026-12-31 MOSS 生图与跨通道对比
+
+- `/image moss` 接入独立文生图通道，固定关闭平台润色。`/image diff` 共用审核与最终提示词对比 GPT 和 Gemini，可用 `--moss` 加第三路。明确预览计费通道，支持单路或整组确认。见[使用说明](docs/codex-image.md)。
+
 ## 2026-12-31 绘图后台看板
 
 - 本机映册在任务详情中分行显示完整的发起人 QQ、群号和 Bot QQ，订阅邮箱仍保持脱敏。Windows 可双击 `tools/image_dashboard/start.cmd` 启动看板。

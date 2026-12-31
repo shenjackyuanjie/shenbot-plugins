@@ -16,14 +16,14 @@ use uuid::Uuid;
 
 use crate::{
     archive::{
-        Archive, ArchiveError, MAX_REFERENCE_TOTAL_BYTES, MAX_REFERENCES, MAX_REPLY_IMAGE_BYTES,
-        ReferenceImages, Scope,
+        Archive, ArchiveError, DraftTarget, JobRow, MAX_REFERENCE_TOTAL_BYTES, MAX_REFERENCES,
+        MAX_REPLY_IMAGE_BYTES, ReferenceImages, Scope,
     },
-    config::{ExecutionConfig, ImageFamily, Settings, gemini_root},
+    config::{ImageFamily, Settings, gemini_root},
     error_messages::{format_provider_error, format_transport_error},
     providers::{
-        Call, ProviderError, codex_call, deepseek_call, gemini, image_mime, openai_image_call,
-        openai_text_call,
+        Call, ProviderError, codex_call, deepseek_call, gemini, image_mime, moss,
+        openai_image_call, openai_text_call,
     },
     transport::TransportError,
 };
@@ -220,6 +220,10 @@ pub fn select_image_model(
 ) -> Result<(Value, BTreeMap<String, String>), ImageError> {
     let mut next_params = params.clone();
     let mut next_exec = execution.clone();
+    if execution["image_backend"] == "moss" {
+        moss::size(params).map_err(ImageError::msg)?;
+        return Ok((next_exec, next_params));
+    }
     // set 命令只有读到任务快照后才知道 --max 应该对应哪种后端。
     let max = next_params.remove("max").is_some();
     if execution["image_backend"] == "gemini" {
@@ -268,6 +272,22 @@ pub fn check_backend_params(
         .get("image_model")
         .and_then(Value::as_str)
         .unwrap_or("gpt-image-2.5-flare");
+    if execution["image_backend"] == "moss" {
+        if execution["image_base_url"] != crate::config::MOSS_ROOT
+            || model.is_empty()
+            || model.chars().any(char::is_whitespace)
+        {
+            return Err(ImageError::msg("MOSS 模型或端点不受支持。"));
+        }
+        moss::size(params).map_err(ImageError::msg)?;
+        return Ok(());
+    }
+    if let Some(err) = params
+        .get("size")
+        .and_then(|s| crate::commands::check_size(s))
+    {
+        return Err(ImageError::msg(err));
+    }
     if execution["image_backend"] == "gemini" {
         gemini::generation_config(model, params).map_err(ImageError::msg)?;
         let res = params
@@ -353,6 +373,8 @@ fn backend_label(config: &Value) -> String {
         .unwrap_or("gpt-image-2.5-flare");
     if config["image_backend"] == "gemini" {
         format!("Gemini API（独立计费） / {model}")
+    } else if config["image_backend"] == "moss" {
+        format!("MOSS API（独立计费） / {model}")
     } else if config.get("image_backend").and_then(Value::as_str) == Some("openai") {
         format!("OpenAI API（独立计费） / {model}")
     } else {
@@ -362,6 +384,9 @@ fn backend_label(config: &Value) -> String {
 
 fn params_label(execution: &Value, params: &BTreeMap<String, String>) -> String {
     let get = |k: &str| params.get(k).map(String::as_str).unwrap_or("auto");
+    if execution["image_backend"] == "moss" {
+        return format!("尺寸 {} / MOSS 自动增强关闭", get("size"));
+    }
     if execution["image_backend"] == "gemini" {
         let ratio = gemini::aspect_ratio(get("size")).unwrap_or("auto");
         let res = get("resolution");
@@ -382,11 +407,32 @@ fn params_label(execution: &Value, params: &BTreeMap<String, String>) -> String 
     }
 }
 
+fn diff_preview(ids: &[Uuid], targets: &[DraftTarget], prompt: &str, direct: bool) -> String {
+    let root = &ids[0].to_string()[..8];
+    let mode = if direct { "原始" } else { "润色后" };
+    let mut lines = vec![format!(
+        "对比组 {root} 待确认，共 {} 路，每路各生成 1 张并分别计费或消耗额度。\n共享{mode}提示词：{prompt}",
+        ids.len()
+    )];
+    for (id, target) in ids.iter().zip(targets) {
+        lines.push(format!(
+            "{} · {} · {}",
+            &id.to_string()[..8],
+            backend_label(&target.execution),
+            params_label(&target.execution, &params_map_from_value(&target.params))
+        ));
+    }
+    lines.push(format!("10 分钟内有效，参数和参考图已固定。\n/image confirm {root} all 逐路生成全部待确认图片。\n也可逐项 /image confirm <编号> 或 /image cancel <编号>。"));
+    lines.join("\n")
+}
+
 fn params_map_from_value(value: &Value) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if let Some(obj) = value.as_object() {
         for (k, v) in obj {
-            if let Some(s) = v.as_str() {
+            if k != "diff_id"
+                && let Some(s) = v.as_str()
+            {
                 map.insert(k.clone(), s.to_owned());
             }
         }
@@ -575,6 +621,7 @@ impl ImageService {
                 "openai_image_api_key"
             }
             Some("gemini") if self.settings.gemini_api_key.is_empty() => "gemini_api_key",
+            Some("moss") if self.settings.moss_api_key.is_empty() => "moss_api_key",
             _ => return Ok(()),
         };
         Err(ImageError::msg(format!(
@@ -703,34 +750,65 @@ impl ImageService {
         Ok((request_id, parsed))
     }
 
-    pub async fn create(
+    fn draft_target(
+        &self,
+        family: ImageFamily,
+        params: &BTreeMap<String, String>,
+    ) -> Result<DraftTarget, ImageError> {
+        let cfg = serde_json::json!(self.settings.execution_config(family));
+        let (execution, extra_params) = select_image_model(&cfg, params)?;
+        let mut merged = if family == ImageFamily::Moss {
+            BTreeMap::from([("size".into(), moss::DEFAULT_SIZE.into())])
+        } else {
+            BTreeMap::from([
+                ("size".into(), "auto".into()),
+                ("quality".into(), "auto".into()),
+                ("background".into(), "auto".into()),
+            ])
+        };
+        merged.extend(extra_params);
+        check_backend_params(&execution, &merged)?;
+        self.check_image_key(&execution)?;
+        Ok(DraftTarget {
+            execution,
+            params: params_value_from_map(&merged),
+        })
+    }
+
+    pub(crate) async fn create(
         &self,
         host: &HostClient,
         msg: &NewMessage,
-        family: ImageFamily,
+        families: &[ImageFamily],
         prompt: &str,
         direct: bool,
         params: &BTreeMap<String, String>,
     ) -> Result<String, ImageError> {
         let prompt = prompt.trim();
         let chars = prompt.chars().count();
-        if chars == 0 || chars > MAX_PROMPT_CHARS {
-            return Err(ImageError::msg(format!(
-                "图片描述需为 1–{MAX_PROMPT_CHARS} 字。"
-            )));
+        let limit = if families == [ImageFamily::Moss] {
+            moss::MAX_PROMPT
+        } else {
+            MAX_PROMPT_CHARS
+        };
+        if chars == 0 || chars > limit {
+            return Err(ImageError::msg(format!("图片描述需为 1–{limit} 字。")));
         }
-        let exec_cfg: ExecutionConfig = self.settings.execution_config(family);
-        let exec_val = serde_json::to_value(&exec_cfg).unwrap();
-        let (execution, extra_params) = select_image_model(&exec_val, params)?;
-        let mut merged_params = BTreeMap::from([
-            ("size".to_owned(), "auto".to_owned()),
-            ("quality".to_owned(), "auto".to_owned()),
-            ("background".to_owned(), "auto".to_owned()),
-        ]);
-        merged_params.extend(extra_params);
-        check_backend_params(&execution, &merged_params)?;
-        self.check_image_key(&execution)?;
-        self.text_key(&execution)?;
+        if families.contains(&ImageFamily::Moss)
+            && msg
+                .files
+                .iter()
+                .chain(msg.reply_to.iter().flat_map(|r| &r.files))
+                .any(|f| f.file_type.starts_with("image/"))
+        {
+            return Err(ImageError::msg(moss::NO_REFERENCES));
+        }
+        let targets: Vec<_> = families
+            .iter()
+            .map(|&family| self.draft_target(family, params))
+            .collect::<Result<_, _>>()?;
+        let main = &targets[0];
+        self.text_key(&main.execution)?;
         let owner = self.owner(msg)?;
         let archive = self.archive().await?;
         let references = reference_images(&archive, owner.0, msg, host).await?;
@@ -739,8 +817,8 @@ impl ImageService {
                 owner,
                 &msg.msg_id,
                 prompt,
-                &params_value_from_map(&merged_params),
-                Some(&execution),
+                &main.params,
+                Some(&main.execution),
             )
             .await?;
         let short = &job_id.to_string()[..8];
@@ -757,13 +835,11 @@ impl ImageService {
             prompt,
             &references.images,
             direct,
-            &merged_params,
-            &execution,
+            &targets,
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn review(
         &self,
         archive: &Archive,
@@ -771,9 +847,9 @@ impl ImageService {
         prompt: &str,
         images: &[Vec<u8>],
         direct: bool,
-        params: &BTreeMap<String, String>,
-        execution: &Value,
+        targets: &[DraftTarget],
     ) -> Result<String, ImageError> {
+        let execution = &targets[0].execution;
         let short = &job_id.to_string()[..8];
         let stopped = AtomicBool::new(false);
 
@@ -914,23 +990,41 @@ impl ImageService {
             }
         };
 
-        archive
-            .prepare_draft(job_id, &final_prompt, pre_id, post_id)
+        if targets
+            .iter()
+            .any(|t| t.execution["image_backend"] == "moss")
+            && final_prompt.chars().count() > moss::MAX_PROMPT
+        {
+            archive.finish_job(job_id, "failed").await?;
+            return Err(ImageError::msg(
+                "润色后超过 MOSS 的 4000 字上限，请缩短描述或使用 direct。",
+            ));
+        }
+        let ids = archive
+            .prepare_draft(job_id, &final_prompt, pre_id, post_id, &targets[1..])
             .await?;
         tracing::info!(job = short, "draft ready");
+        if ids.len() > 1 {
+            return Ok(diff_preview(&ids, targets, &final_prompt, direct));
+        }
         let head = if direct {
             "模式：直接生成（按你的原始描述）\n".to_owned()
         } else {
             format!("模式：润色\n提示词：{final_prompt}\n")
         };
-        let label = params_label(execution, params);
+        let label = params_label(execution, &params_map_from_value(&targets[0].params));
+        let attach = if execution["image_backend"] == "moss" {
+            moss::NO_REFERENCES
+        } else {
+            "用 /image attach 同条附图或引用图片，可追加参考图；需要指定任务时带上开头的编号。"
+        };
         Ok(format!(
             "任务 {short} 待确认\n\
              后端：{}\n\
              {head}\
              参数：{label}\n\
              回复 /image confirm 开始生成、/image cancel 取消、/image set --size 1536x1024 调参数。\n\
-             用 /image attach 同条附图或引用图片，可追加参考图；需要指定任务时带上开头的编号。\n\
+             {attach}\n\
              10 分钟内有效。",
             backend_label(execution)
         ))
@@ -945,6 +1039,12 @@ impl ImageService {
         let archive = self.archive().await?;
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
+        if job.image_params.get("diff_id").is_some() {
+            return Err(ImageError::msg("对比任务参考图已固定，请重新发起对比。"));
+        }
+        if job.execution_config["image_backend"] == "moss" {
+            return Err(ImageError::msg(moss::NO_REFERENCES));
+        }
         self.text_key(&job.execution_config)?;
         let references = reference_images(&archive, owner.0, msg, host).await?;
         if references.images.is_empty() {
@@ -976,8 +1076,10 @@ impl ImageService {
             &job.original_prompt,
             &merged,
             direct,
-            &params,
-            &job.execution_config,
+            &[DraftTarget {
+                execution: job.execution_config,
+                params: params_value_from_map(&params),
+            }],
         )
         .await
     }
@@ -992,6 +1094,9 @@ impl ImageService {
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
         let short = &job.id.to_string()[..8];
+        if job.image_params.get("diff_id").is_some() {
+            return Err(ImageError::msg("对比任务参数已固定，请重新发起对比。"));
+        }
         let (execution, clean_params) = select_image_model(&job.execution_config, params)?;
         let mut check_map = params_map_from_value(&job.image_params);
         check_map.extend(clean_params.clone());
@@ -1024,6 +1129,30 @@ impl ImageService {
         ))
     }
 
+    pub(crate) async fn confirm_all(
+        &self,
+        host: &HostClient,
+        msg: &NewMessage,
+        prefix: &str,
+        slot: &SlotGuard,
+    ) -> Result<(), ImageError> {
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        let root = archive.owned_job_by_prefix(prefix, owner).await?;
+        slot.check_enabled().await?;
+        let jobs = archive.confirm_diff(root.id, owner).await?;
+        // 单槽串行执行；独立确认闸门在每次派发前复查开关、权限及任务状态。
+        for job in jobs {
+            slot.check_enabled().await?;
+            let label = backend_label(&job.execution_config);
+            let short = &job.id.to_string()[..8];
+            if let Err(err) = self.generate(host, msg, job, false, slot).await {
+                let _ = send_reply_text(host, msg, format!("{short} · {label}\n{err}")).await;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn confirm(
         &self,
         host: &HostClient,
@@ -1040,6 +1169,25 @@ impl ImageService {
         let archive = self.archive().await?;
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
+        if prefix.is_none() && job.image_params.get("diff_id").is_some() {
+            return Err(ImageError::msg(format!(
+                "请指定对比通道：/image confirm {}。",
+                &job.id.to_string()[..8]
+            )));
+        }
+        self.generate(host, msg, job, retry, slot).await
+    }
+
+    async fn generate(
+        &self,
+        host: &HostClient,
+        msg: &NewMessage,
+        job: JobRow,
+        retry: bool,
+        slot: &SlotGuard,
+    ) -> Result<(), ImageError> {
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
         let short = &job.id.to_string()[..8];
         let params_map = params_map_from_value(&job.image_params);
         check_backend_params(&job.execution_config, &params_map)?;
@@ -1131,6 +1279,13 @@ impl ImageService {
             .unwrap_or("auto");
 
         let call = match backend {
+            "moss" => moss::call(
+                reviewed_prompt,
+                &self.settings.moss_api_key,
+                model,
+                &images,
+                &params,
+            ),
             "gemini" => gemini::call(
                 reviewed_prompt,
                 &self.settings.gemini_api_key,
@@ -1245,7 +1400,10 @@ impl ImageService {
         };
         tracing::info!(job = short, bytes = data.len(), cost = %generation_time, "generated");
         // 宿主单次发图限 32 MiB；仅缩小超限的发送副本，存档保留原始分辨率。
-        let mut caption = format!("已生成图片，用时 {generation_time}");
+        let mut caption = format!(
+            "任务 {short} · {}，用时 {generation_time}",
+            backend_label(&claimed.execution_config)
+        );
         let data = if data.len() > 32 * 1024 * 1024 {
             caption.push_str("（原图超过 32 MiB，已存档，发送缩略图）");
             tokio::task::spawn_blocking(move || -> image::ImageResult<Vec<u8>> {

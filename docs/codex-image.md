@@ -40,6 +40,23 @@ python -B -X utf8 tools/image_dashboard/server.py
 
 两个插件分别按各自的邮箱配置匹配凭据；命中多个、找不到或登录过期都会报错，不回退到其他账号。若绘图清单迁移时仍复用 `config/codex.toml`，两边会共用同一文件；分别设置账号前请拆成独立配置。修改后热重载对应插件；绘图跟随 `activeId` 后，在 DSH 中切换账号无需再次重载，下一张确认或重试的图即按新账号读取登录态。
 
+## MOSS 文生图与多通道对比
+
+`/image moss` 使用 MOSS 独立的 Bearer Key，不改变 `/image gpt` 的默认后端。在实际清单指向的绘图配置 `[main]` 中设置 `moss_api_key` 和可选 `moss_image_model`（默认 `moss-image-sft-1.0`）。不要把 Key 写进示例、命令或提交。重载插件后生效。
+
+```text
+/image moss 一只纸鹤飞过晚霞
+/image moss direct --size 1536x1024 一只纸鹤飞过晚霞
+/image diff 一只纸鹤飞过晚霞
+/image diff --moss --size 1024x1024 一只纸鹤飞过晚霞
+/image diff direct --moss 一只纸鹤飞过晚霞
+```
+
+- MOSS 仅文生图，尺寸默认 `1024x1024`，每边 256–2048、为 16 的倍数，最多 2,097,152 像素。只支持 `--size`。最终提示词不超过 4000 字。固定关闭平台增强 `prompt_enhance=false`。收到结果后由插件下载并验证 PNG，临时 URL 不入库。生成和下载均不自动重复提交，结果不明时不要重新发起收费请求。见[接口](https://platform.moss.cn/docs/reference/images-generations)及[价格](https://platform.moss.cn/pricing)。
+- `diff` 默认比较 GPT 与 Gemini，显式传 `--moss` 增加第三路。默认两路可共用参考图；带 MOSS 的组不支持参考图。共用一次前审、润色和后审；`direct` 放在 `diff` 后，跳过润色和后审。每路收到同一份最终提示词，按各自通道计费或消耗额度，建议指定 `--size 1024x1024` 统一画幅。Gemini 按比例选尺寸，不保证像素完全相同。
+- 预览会列出组主编号、各路编号及通道。10 分钟内发送 `/image confirm <主编号> all` 确认所有仍待确认的通道（串行生成，一组占一个并发名额）。**每路分别计费**，只有全部确认才会逐路发起；单独 `/image confirm <编号>` 只生成对应一路。`/image cancel <编号>` 只取消对应一路。整组确认不能重复领取，剩余有效草稿可按各自编号确认。对比草稿不能 `set` 或 `attach`，更改输入请新建对比。
+- 各路独立记录任务和结果，组号对应 GPT 主任务，审核记录在主任务。一个通道失败不会自动重发其他通道。映册筛选「对比任务」后点击任意组内任务即可并排查看，点击通道查看该路详情。
+
 ## Gemini / Nano Banana
 
 `/image nano` 和 `/image gemini` 等价，使用 [Google Gemini 原生图片接口](https://ai.google.dev/gemini-api/docs/generate-content/image-generation)，不读取 DSH 登录，不走 OpenAI 或 Antigravity 订阅。`image_backend` **只管 `/image gpt`**；Gemini 无需修改该值。
@@ -302,7 +319,7 @@ API 余额与账单在 OpenAI 控制台核对，插件不查询 API 余额；`/c
 
 ## 全局生图开关
 
-- `/image off`：仅宿主管理员可在任一白名单群关闭全部白名单群的 GPT 和 Gemini 生图。新建、追加参考图、确认与重试暂停；排队请求退出，不消费确认。已经开始生成的任务继续执行和回图。
+- `/image off`：仅宿主管理员可在任一白名单群关闭全部白名单群的 GPT、Gemini、MOSS 和对比生图。新建、追加参考图、确认与重试暂停；排队请求退出，不消费确认。已经开始生成的任务继续执行和回图。
 - `/image on`：重新开放，不自动恢复旧队列。有效期内的草稿可重新确认。
 - `/image` 查看当前开关状态。关闭时仍可用帮助、状态、取消、调整草稿参数和管理员升级。
 - 默认开启。关闭时在 `--config` 文件旁创建同名加 `.image-off` 后缀的空标记，开启时删除该标记；需要配置目录可写。使用同一份配置的插件重载或宿主重启后仍保留状态，不改动 TOML 或数据库。

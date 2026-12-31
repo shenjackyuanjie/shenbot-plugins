@@ -21,6 +21,11 @@ const SCHEMA_V6_SQL: &str = include_str!("../schema_v6.sql");
 /// (bot_account, room_id, sender_id_or_none_for_admin_delegate)
 pub type Scope = (i64, i64, Option<i64>);
 
+pub(crate) struct DraftTarget {
+    pub execution: Value,
+    pub params: Value,
+}
+
 #[derive(Default)]
 pub(crate) struct ReferenceImages<'a> {
     pub(crate) images: Vec<Vec<u8>>,
@@ -154,7 +159,7 @@ fn validate_execution_snapshot(config: Option<&Value>) -> Result<Value, ArchiveE
     }
     if !matches!(
         snapshot["image_backend"].as_str(),
-        Some("openai" | "codex" | "gemini")
+        Some("openai" | "codex" | "gemini" | "moss")
     ) || !matches!(
         snapshot["text_backend"].as_str(),
         Some("openai" | "deepseek")
@@ -184,6 +189,10 @@ fn validate_execution_snapshot(config: Option<&Value>) -> Result<Value, ArchiveE
         };
         snapshot.insert(key.into(), Value::String(normalized));
     }
+    if snapshot["image_backend"] == "moss" && snapshot["image_base_url"] != crate::config::MOSS_ROOT
+    {
+        return Err(ArchiveError::msg("MOSS 仅允许官方生图端点。"));
+    }
     Ok(Value::Object(snapshot))
 }
 
@@ -194,6 +203,16 @@ fn validate_execution_request(
     model: &str,
     payload: &Value,
 ) -> Result<(), ArchiveError> {
+    if provider == "moss"
+        && (stage != "generate"
+            || config["image_base_url"] != crate::config::MOSS_ROOT
+            || payload["reference_sha256"] != json!([])
+            || payload["body"]["prompt_enhance"] != false
+            || payload["body"]["n"] != 1
+            || payload["body"]["response_format"] != "url")
+    {
+        return Err(ArchiveError::msg("MOSS 请求端点或生成参数不受支持。"));
+    }
     let Some(obj) = config.as_object() else {
         return Ok(());
     };
@@ -528,19 +547,9 @@ impl Archive {
         if let Some(row) = row {
             return Ok(row.get("id"));
         }
-        let existing = client
-            .query_one(
-                &self.sql(
-                    "SELECT id,sender_id FROM {schema}.jobs WHERE account=$1 AND room_id=$2 AND source_message_id=$3",
-                ),
-                &[&owner.0, &owner.1, &source_id],
-            )
-            .await
-            .map_err(Self::db_err)?;
-        if existing.get::<_, i64>("sender_id") != owner.2 {
-            return Err(ArchiveError::msg("消息来源与任务所有者不匹配。"));
-        }
-        Ok(existing.get("id"))
+        Err(ArchiveError::msg(
+            "这条生图命令已经处理过了，请用 /image status 查看任务。",
+        ))
     }
 
     pub async fn owned_job_by_prefix(
@@ -691,6 +700,23 @@ impl Archive {
                 if payload.get("prompt").and_then(Value::as_str) != reviewed.as_deref() {
                     return Err(ArchiveError::msg("生成提示词与已审核的草稿不一致。"));
                 }
+                if provider == "moss" {
+                    let mut params: Value = job.get("image_params");
+                    if let Some(obj) = params.as_object_mut() {
+                        obj.remove("diff_id");
+                    }
+                    let params = serde_json::from_value(params)
+                        .map_err(|_| ArchiveError::msg("MOSS 存档参数无效。"))?;
+                    let expected = crate::providers::moss::payload(
+                        reviewed.as_deref().unwrap_or(""),
+                        model,
+                        &params,
+                    )
+                    .map_err(ArchiveError::msg)?;
+                    if payload["body"] != expected {
+                        return Err(ArchiveError::msg("MOSS 生成参数与确认内容不一致。"));
+                    }
+                }
                 attempt = job.get("generation_attempt");
                 let refs = self.reference_hashes(&tx, jid).await?;
                 let payload_refs: Vec<&str> = payload
@@ -771,13 +797,14 @@ impl Archive {
         Ok(())
     }
 
-    pub async fn prepare_draft(
+    pub(crate) async fn prepare_draft(
         &self,
         job_id: Uuid,
         prompt: &str,
         pre_request: Uuid,
         post_request: Option<Uuid>,
-    ) -> Result<String, ArchiveError> {
+        siblings: &[DraftTarget],
+    ) -> Result<Vec<Uuid>, ArchiveError> {
         if prompt.trim().is_empty() || post_request == Some(pre_request) {
             return Err(ArchiveError::msg("草稿或独立审核记录无效。"));
         }
@@ -868,8 +895,45 @@ impl Archive {
             }),
         )
         .await?;
+        let mut ids = vec![job_id];
+        if !siblings.is_empty() {
+            // 同一事务复制已通过审核的快照和参考图关联；仅主任务拥有真实审核请求。
+            let group = json!({"diff_id": job_id});
+            tx.execute(
+                &self.sql("UPDATE {schema}.jobs SET image_params=image_params || $1 WHERE id=$2"),
+                &[&group, &job_id],
+            )
+            .await
+            .map_err(Self::db_err)?;
+            for target in siblings {
+                let cfg = validate_execution_snapshot(Some(&target.execution))?;
+                let id = Uuid::new_v4();
+                let source = format!(
+                    "diff:{job_id}:{}",
+                    cfg["image_backend"].as_str().unwrap_or_default()
+                );
+                let mut params = sanitized(&target.params);
+                params["diff_id"] = json!(job_id);
+                tx.execute(&self.sql(
+                    "INSERT INTO {schema}.jobs(id,account,room_id,sender_id,source_message_id,original_prompt,reviewed_prompt,approval_digest,image_params,execution_config,state,expires_at) \
+                     SELECT $1,account,room_id,sender_id,$2,original_prompt,reviewed_prompt,approval_digest,$3,$4,state,expires_at FROM {schema}.jobs WHERE id=$5"
+                ), &[&id, &source, &params, &cfg, &job_id]).await.map_err(Self::db_err)?;
+                tx.execute(&self.sql(
+                    "INSERT INTO {schema}.job_assets(job_id,sha256,role,position) \
+                     SELECT $1,sha256,role,position FROM {schema}.job_assets WHERE job_id=$2 AND role='reference'"
+                ), &[&id, &job_id]).await.map_err(Self::db_err)?;
+                self.insert_event(
+                    &tx,
+                    id,
+                    "draft_ready",
+                    &json!({"diff_id": job_id, "digest": digest}),
+                )
+                .await?;
+                ids.push(id);
+            }
+        }
         tx.commit().await.map_err(Self::db_err)?;
-        Ok(digest)
+        Ok(ids)
     }
 
     pub async fn update_image_params(
@@ -912,7 +976,7 @@ impl Archive {
                     "UPDATE {schema}.jobs SET image_params=image_params||$1, \
                      execution_config=execution_config||$2,updated_at=now() \
                      WHERE id=$3 AND account=$4 AND room_id=$5 AND ($6::bigint IS NULL OR sender_id=$6) \
-                     AND state='awaiting_confirmation' AND expires_at>now() \
+                     AND state='awaiting_confirmation' AND expires_at>now() AND NOT (image_params ? 'diff_id') \
                      RETURNING image_params,execution_config",
                 ),
                 &[
@@ -940,6 +1004,74 @@ impl Archive {
             .await?;
         tx.commit().await.map_err(Self::db_err)?;
         Ok((row.get("image_params"), row.get("execution_config")))
+    }
+
+    /// 整组确认只领取一次。每路真正派发前再独立 claim，取消、过期和关停仍然有效。
+    pub(crate) async fn confirm_diff(
+        &self,
+        root: Uuid,
+        owner: Scope,
+    ) -> Result<Vec<JobRow>, ArchiveError> {
+        let mut client = self.connect().await?;
+        let tx = client.transaction().await.map_err(Self::db_err)?;
+        let main = tx.query_opt(&self.sql(
+            "SELECT sender_id,approval_digest FROM {schema}.jobs WHERE id=$1 AND account=$2 AND room_id=$3 \
+             AND ($4::bigint IS NULL OR sender_id=$4) AND image_params->>'diff_id'=id::text \
+             AND approval_digest IS NOT NULL AND expires_at>now() FOR UPDATE"
+        ), &[&root, &owner.0, &owner.1, &owner.2]).await.map_err(Self::db_err)?
+            .ok_or_else(|| ArchiveError::msg("请使用有效的对比主编号确认整组。"))?;
+        let previous = tx.query_opt(&self.sql(
+            "SELECT 1 FROM {schema}.events WHERE job_id=$1 AND kind='diff_confirmed' LIMIT 1"
+        ), &[&root]).await.map_err(Self::db_err)?;
+        if previous.is_some() {
+            return Err(ArchiveError::msg(
+                "整组已经确认过，未开始的通道请按各自编号单独确认。",
+            ));
+        }
+        let sender: i64 = main.get("sender_id");
+        let digest: String = main.get("approval_digest");
+        let rows = tx.query(&self.sql(
+            "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state \
+             FROM {schema}.jobs WHERE account=$1 AND room_id=$2 AND sender_id=$3 AND approval_digest=$4 \
+             AND image_params->>'diff_id'=$5 AND expires_at>now() \
+             ORDER BY CASE WHEN id=$6 THEN 0 WHEN execution_config->>'image_backend'='gemini' THEN 1 ELSE 2 END"
+        ), &[&owner.0, &owner.1, &sender, &digest, &root.to_string(), &root]).await.map_err(Self::db_err)?;
+        let jobs: Vec<_> = rows.iter().map(|r| job_from_row(r, false)).collect();
+        if !(2..=3).contains(&jobs.len())
+            || jobs[0].id != root
+            || !matches!(
+                jobs[0].execution_config["image_backend"].as_str(),
+                Some("openai" | "codex")
+            )
+            || jobs[1].execution_config["image_backend"] != "gemini"
+            || jobs
+                .get(2)
+                .is_some_and(|j| j.execution_config["image_backend"] != "moss")
+            || jobs.iter().any(|j| {
+                j.reviewed_prompt != jobs[0].reviewed_prompt
+                    || j.original_prompt != jobs[0].original_prompt
+            })
+        {
+            return Err(ArchiveError::msg(
+                "对比组不完整或草稿不一致，已停止整组确认。",
+            ));
+        }
+        let pending: Vec<_> = jobs
+            .into_iter()
+            .filter(|j| j.state == "awaiting_confirmation")
+            .collect();
+        if pending.is_empty() {
+            return Err(ArchiveError::msg("对比组已无待确认任务。"));
+        }
+        self.insert_event(
+            &tx,
+            root,
+            "diff_confirmed",
+            &json!({"jobs": pending.iter().map(|j| j.id).collect::<Vec<_>>()}),
+        )
+        .await?;
+        tx.commit().await.map_err(Self::db_err)?;
+        Ok(pending)
     }
 
     pub async fn claim_confirmation(
@@ -1293,7 +1425,7 @@ impl Archive {
         let job = tx
             .query_opt(
                 &self.sql(
-                    "SELECT state, expires_at > now() AS valid FROM {schema}.jobs \
+                    "SELECT state, expires_at > now() AND NOT (image_params ? 'diff_id') AS valid FROM {schema}.jobs \
                      WHERE id=$1 AND account=$2 AND room_id=$3 AND ($4::bigint IS NULL OR sender_id=$4) FOR UPDATE",
                 ),
                 &[&job_id, &owner.0, &owner.1, &owner.2],
@@ -1533,6 +1665,154 @@ mod tests {
         assert_eq!(out["access"], "[已剔除]");
         assert_eq!(out["usage"]["input_tokens"], 42);
         assert_eq!(out["usage"]["output_tokens"], 12);
+    }
+
+    #[tokio::test]
+    #[ignore = "仅在临时本机 PostgreSQL 空库中运行，指定 IMAGE_TEST_PG_PORT 和 IMAGE_TEST_PG_PASSWORD"]
+    async fn diff_drafts_share_approval_and_cannot_be_charged_twice() {
+        use crate::{
+            config::{ImageFamily, Settings},
+            providers::moss,
+        };
+        let port: u16 = std::env::var("IMAGE_TEST_PG_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let password = std::env::var("IMAGE_TEST_PG_PASSWORD").unwrap();
+        let db = Archive::new(
+            format!(
+                "host=127.0.0.1 port={port} user=image_test dbname=postgres password={password}"
+            ),
+            format!("codex_test_{}", &Uuid::new_v4().simple().to_string()[..16]),
+        )
+        .unwrap();
+        db.initialize().await.unwrap();
+        let settings = Settings::from_toml_str("[main]").unwrap().0;
+        let cfg = |family| json!(settings.execution_config(family));
+        let owner = (1, -2, Some(3));
+        let root = db
+            .create_job(
+                (1, -2, 3),
+                "test",
+                "纸鹤",
+                &json!({}),
+                Some(&cfg(ImageFamily::Gpt)),
+            )
+            .await
+            .unwrap();
+        let review = db.begin_request(Some(root), "deepseek", "pre_review", &settings.deepseek_model, &json!({
+            "api_endpoint":"https://api.deepseek.com/v1/chat/completions", "prompt":"纸鹤", "reference_sha256":[]
+        })).await.unwrap();
+        db.finish_request(
+            review,
+            "succeeded",
+            Some(&json!({"decision":"pass"})),
+            Some(200),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let ids = db
+            .prepare_draft(
+                root,
+                "纸鹤",
+                review,
+                None,
+                &[
+                    DraftTarget {
+                        execution: cfg(ImageFamily::Gemini),
+                        params: json!({}),
+                    },
+                    DraftTarget {
+                        execution: cfg(ImageFamily::Moss),
+                        params: json!({"size":"1024x1024"}),
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        assert!(
+            db.update_image_params(ids[1], owner, &json!({"resolution":"8K"}), None)
+                .await
+                .is_err()
+        );
+        assert!(db.confirm_diff(root, (1, -4, Some(3))).await.is_err());
+        assert!(db.confirm_diff(root, (1, -2, Some(4))).await.is_err());
+        db.cancel(ids[1], owner).await.unwrap();
+        let (a, b) = tokio::join!(db.confirm_diff(root, owner), db.confirm_diff(root, owner));
+        assert_ne!(a.is_ok(), b.is_ok());
+        let jobs = a.or(b).unwrap();
+        assert_eq!(
+            jobs.iter().map(|j| j.id).collect::<Vec<_>>(),
+            [root, ids[2]]
+        );
+        let id = ids[2];
+        let model = &settings.moss_image_model;
+        let call = moss::call("纸鹤", "fake", model, &[], &Default::default()).unwrap();
+        let generate =
+            || db.begin_request(Some(id), "moss", "generate", model, &call.archive_payload);
+        assert!(generate().await.is_err());
+        db.claim_confirmation(id, owner).await.unwrap();
+        assert!(db.claim_confirmation(id, owner).await.is_err());
+        generate().await.unwrap();
+        assert!(generate().await.is_err());
+    }
+
+    #[test]
+    fn moss_uses_only_approved_text_and_never_enhances_it() {
+        use crate::{
+            commands::{ImageCommand, parse_command},
+            config::Settings,
+            providers::moss,
+            transport::is_allowed_endpoint,
+        };
+        let Some(Ok(ImageCommand::Create {
+            family,
+            prompt,
+            options,
+            direct: true,
+        })) = parse_command("/image moss direct --size 256x512 纸鹤")
+        else {
+            panic!()
+        };
+        let (settings, _) =
+            Settings::from_toml_str("[main]\nmoss_api_key = 'test-moss-only'").unwrap();
+        let cfg = settings.execution_config(family);
+        let snapshot = validate_execution_snapshot(Some(&json!(cfg))).unwrap();
+        let build = |images: &[Vec<u8>]| {
+            moss::call(
+                &prompt,
+                &settings.moss_api_key,
+                &cfg.image_model,
+                images,
+                &options,
+            )
+        };
+        assert!(build(&[vec![1]]).is_err());
+        let call = build(&[]).unwrap();
+        assert!(is_allowed_endpoint(&call.url));
+        assert_eq!(call.payload["prompt"], "纸鹤");
+        assert_eq!(call.payload["size"], "256x512");
+        assert_eq!(call.payload["prompt_enhance"], false);
+        assert!(
+            !format!("{snapshot} {} {call:?}", call.archive_payload)
+                .contains(&settings.moss_api_key)
+        );
+        let validate = |p: &Value| {
+            validate_execution_request(&snapshot, &call.provider, &call.stage, &call.model, p)
+        };
+        validate(&call.archive_payload).unwrap();
+        let mut changed = call.archive_payload.clone();
+        changed["body"]["prompt_enhance"] = json!(true);
+        assert!(validate(&changed).is_err());
+        assert!(parse_command("/image moss --max 纸鹤").unwrap().is_err());
+        assert!(
+            parse_command("/image moss --size 2048x2048 纸鹤")
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[test]

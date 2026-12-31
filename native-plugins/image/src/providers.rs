@@ -1,6 +1,7 @@
-//! Gemini、OpenAI、DeepSeek 与 Codex 的请求/响应协议，不负责登录、任务确认、存档或 QQ 发送。
+//! 各后端的请求/响应协议，不负责登录、任务确认、存档或 QQ 发送。
 
 pub mod gemini;
+pub mod moss;
 
 use std::{fmt, io::Cursor, sync::atomic::AtomicBool};
 
@@ -128,12 +129,12 @@ impl Call {
         if self.provider == "codex" {
             headers.push(("x-codex-image-turn-id".into(), request_id.to_string()));
         }
-        let maximum_bytes = if self.stage == "generate" {
+        let maximum_bytes = if self.stage == "generate" && self.provider != "moss" {
             72 * 1024 * 1024
         } else {
             2 * 1024 * 1024
         };
-        post_request(
+        let result = post_request(
             &self.url,
             &headers,
             &self.payload,
@@ -143,10 +144,17 @@ impl Call {
             stopped,
             self.proxy.as_deref(),
         )
-        .await
+        .await?;
+        if self.provider == "moss" {
+            return moss::download_result(result).await;
+        }
+        Ok(result)
     }
 
     pub fn parse(&self, result: &HttpResult) -> Result<Parsed, ProviderError> {
+        if self.provider == "moss" {
+            return moss::parse(result, &self.model);
+        }
         // Google 错误体可能包含输入、认证诊断或内联图片，不回显也不归档。
         if self.provider == "gemini" {
             let parsed = match result.status {

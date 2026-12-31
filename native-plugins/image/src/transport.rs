@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    net::IpAddr,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -16,6 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub const DEEPSEEK_CHAT_URL: &str = "https://api.deepseek.com/v1/chat/completions";
+pub const MOSS_IMAGE_GENERATIONS_URL: &str = "https://api.moss.cn/v1/images/generations";
 pub const OPENAI_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 pub const OPENAI_IMAGE_GENERATIONS_URL: &str = "https://api.openai.com/v1/images/generations";
 pub const OPENAI_IMAGE_EDITS_URL: &str = "https://api.openai.com/v1/images/edits";
@@ -81,6 +83,7 @@ pub fn is_allowed_endpoint(url: &str) -> bool {
         || matches!(
             url,
             DEEPSEEK_CHAT_URL
+                | MOSS_IMAGE_GENERATIONS_URL
                 | OPENAI_RESPONSES_URL
                 | OPENAI_IMAGE_GENERATIONS_URL
                 | OPENAI_IMAGE_EDITS_URL
@@ -149,6 +152,9 @@ pub async fn post_request(
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(timeout_secs));
+    if url == MOSS_IMAGE_GENERATIONS_URL {
+        builder = builder.retry(reqwest::retry::never());
+    }
     if let Some(proxy_url) = proxy.filter(|p| !p.trim().is_empty()) {
         let p = Proxy::all(proxy_url).map_err(|_| TransportError::new("INVALID_HTTP_CLIENT"))?;
         builder = builder.proxy(p);
@@ -227,6 +233,103 @@ pub async fn post_request(
         status,
         body,
         raw,
-        request_id,
+        request_id: if url == MOSS_IMAGE_GENERATIONS_URL {
+            None
+        } else {
+            request_id
+        },
     })
+}
+
+// 只允许公网单播。排除特殊用途段（含共享地址、文档、测试、IPv4 映射及转换地址）。
+fn public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !matches!(
+            v4.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        IpAddr::V6(v6) => {
+            let [a, b, ..] = v6.segments();
+            (0x2000..=0x3fff).contains(&a)
+                && !matches!((a, b), (0x2001, 0..=0x1ff | 0xdb8) | (0x2002 | 0x3fff, _))
+        }
+    }
+}
+
+/// 临时签名链接仅用于这一次无认证下载；错误不携带 URL、响应体或底层错误。
+pub(super) async fn download_moss_image(link: &str) -> Result<Vec<u8>, TransportError> {
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    let failed = || TransportError::new("MOSS_DOWNLOAD_FAILED");
+    let url = url::Url::parse(link).map_err(|_| failed())?;
+    let domain = url
+        .domain()
+        .filter(|d| d.contains('.'))
+        .ok_or_else(failed)?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(failed());
+    }
+    let addresses: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((domain, 443)),
+    )
+    .await
+    .map_err(|_| failed())?
+    .map_err(|_| failed())?
+    .collect();
+    if addresses.is_empty() || addresses.iter().any(|a| !public_address(a.ip())) {
+        return Err(failed());
+    }
+    // 固定本次解析结果，防止连接时二次解析落入内网。独立客户端不继承生成请求的头和代理。
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .resolve_to_addrs(domain, &addresses)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| failed())?;
+    let mut response = client.get(url).send().await.map_err(|_| failed())?;
+    if response.status() != 200
+        || response
+            .content_length()
+            .is_some_and(|n| n > MAX_BYTES as u64)
+    {
+        return Err(failed());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
+        if chunk.len() > MAX_BYTES - bytes.len() {
+            return Err(failed());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moss_rejects_non_public_dns_answers_including_mapped_ipv4() {
+        assert!(public_address("1.1.1.1".parse().unwrap()));
+        assert!(!public_address("169.254.169.254".parse().unwrap()));
+        assert!(!public_address("::ffff:10.0.0.1".parse().unwrap()));
+        assert!(!public_address("fd00::1".parse().unwrap()));
+    }
 }

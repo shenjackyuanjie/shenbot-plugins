@@ -21,5 +21,9 @@ gemini_api_key = ""
 gemini_image_model = "gemini-nano-banana-3"
 gemini_proxy = ""
 
+# /image moss 及 /image diff --moss：仅文生图，固定关闭平台提示词增强。
+moss_api_key = ""
+moss_image_model = "moss-image-sft-1.0"
+
 image_concurrency = 3
 image_queue_limit = 5

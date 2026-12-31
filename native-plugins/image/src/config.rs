@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 pub enum ImageFamily {
     Gpt,
     Gemini,
+    Moss,
 }
 
+pub const MOSS_ROOT: &str = "https://api.moss.cn/v1";
+pub const DEFAULT_MOSS_MODEL: &str = "moss-image-sft-1.0";
 pub const GEMINI_ROOT: &str = "https://generativelanguage.googleapis.com/v1";
 pub const GEMINI_BETA_ROOT: &str = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -60,6 +63,8 @@ struct RawMainConfig {
     gemini_api_key: String,
     gemini_image_model: String,
     gemini_proxy: String,
+    moss_api_key: String,
+    moss_image_model: String,
     image_backend: String,
     text_backend: String,
     codex_image_model: String,
@@ -87,6 +92,8 @@ impl Default for RawMainConfig {
             gemini_api_key: String::new(),
             gemini_image_model: DEFAULT_GEMINI_MODEL.into(),
             gemini_proxy: String::new(),
+            moss_api_key: String::new(),
+            moss_image_model: DEFAULT_MOSS_MODEL.into(),
             image_backend: "codex".into(),
             text_backend: "deepseek".into(),
             codex_image_model: DEFAULT_IMAGE_MODEL.into(),
@@ -116,6 +123,8 @@ pub struct Settings {
     pub gemini_api_key: String,
     pub gemini_image_model: String,
     pub gemini_proxy: String,
+    pub moss_api_key: String,
+    pub moss_image_model: String,
     pub image_backend: String,
     pub text_backend: String,
     pub codex_image_model: String,
@@ -253,6 +262,8 @@ impl Settings {
                 gemini_api_key: raw.gemini_api_key.trim().to_owned(),
                 gemini_image_model,
                 gemini_proxy,
+                moss_api_key: raw.moss_api_key.trim().to_owned(),
+                moss_image_model: non_empty_or(raw.moss_image_model, DEFAULT_MOSS_MODEL),
                 image_backend,
                 text_backend,
                 codex_image_model: non_empty_or(raw.codex_image_model, DEFAULT_IMAGE_MODEL),
@@ -287,6 +298,7 @@ impl Settings {
             .to_owned();
         let (image_backend, image_model, image_base_url) = match family {
             ImageFamily::Gemini => ("gemini", &self.gemini_image_model, GEMINI_ROOT),
+            ImageFamily::Moss => ("moss", &self.moss_image_model, MOSS_ROOT),
             ImageFamily::Gpt if self.image_backend == "openai" => {
                 ("openai", &self.openai_image_model, api_root.as_str())
             }
@@ -340,6 +352,7 @@ allowed_groups = [-123456, 789]
 dsh_account_email = "  account@example.com  "
 pg_connection = "postgresql://user:supersecret@localhost/db"
 deepseek_api_key = "ds-secret-key"
+moss_api_key = "moss-test-only"
 openai_text_api_key = "sk-text-secret"
 openai_image_api_key = "sk-img-secret"
 openai_proxy = "http://user:proxypass@127.0.0.1:7897"
@@ -358,6 +371,7 @@ text_backend = "openai"
         for secret in [
             "supersecret",
             "ds-secret-key",
+            "moss-test-only",
             "sk-text-secret",
             "sk-img-secret",
             "proxypass",

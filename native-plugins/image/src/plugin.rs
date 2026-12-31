@@ -1,6 +1,6 @@
 use crate::{
     commands::{self, ImageCommand},
-    config::Settings,
+    config::{ImageFamily, Settings},
     image_service::{
         DISABLED_MESSAGE, GenerationSlots, ImageError, ImageService, SlotAcquire, send_reply_text,
     },
@@ -94,6 +94,8 @@ impl ImagePlugin {
                         }
                     }
                     ImageCommand::Create { .. }
+                    | ImageCommand::Diff { .. }
+                    | ImageCommand::ConfirmAll { .. }
                     | ImageCommand::Attach { .. }
                     | ImageCommand::Confirm { .. }
                     | ImageCommand::Retry { .. }
@@ -119,9 +121,24 @@ impl ImagePlugin {
                         prompt,
                         options,
                     } => service
-                        .create(&host, &msg, family, &prompt, direct, &options)
+                        .create(&host, &msg, &[family], &prompt, direct, &options)
                         .await
                         .map(Some),
+                    ImageCommand::Diff {
+                        moss,
+                        direct,
+                        prompt,
+                        options,
+                    } => {
+                        let mut families = vec![ImageFamily::Gpt, ImageFamily::Gemini];
+                        if moss {
+                            families.push(ImageFamily::Moss);
+                        }
+                        service
+                            .create(&host, &msg, &families, &prompt, direct, &options)
+                            .await
+                            .map(Some)
+                    }
                     ImageCommand::Attach { prefix } => service
                         .attach(&host, &msg, prefix.as_deref())
                         .await
@@ -136,13 +153,10 @@ impl ImagePlugin {
                     ImageCommand::Status { prefix } => {
                         service.status(&msg, prefix.as_deref()).await.map(Some)
                     }
-                    ImageCommand::Confirm { prefix } => {
-                        this.run_generation(&host, &msg, &service, prefix.as_deref(), false)
-                            .await
-                    }
-                    ImageCommand::Retry { prefix } => {
-                        this.run_generation(&host, &msg, &service, Some(&prefix), true)
-                            .await
+                    cmd @ (ImageCommand::Confirm { .. }
+                    | ImageCommand::Retry { .. }
+                    | ImageCommand::ConfirmAll { .. }) => {
+                        this.run_generation(&host, &msg, &service, cmd).await
                     }
                 };
 
@@ -166,8 +180,7 @@ impl ImagePlugin {
         host: &HostClient,
         msg: &NewMessage,
         service: &ImageService,
-        prefix: Option<&str>,
-        retry: bool,
+        command: ImageCommand,
     ) -> Result<Option<String>, ImageError> {
         let (running, waiting, epoch) = self.image_slots.snapshot().await;
         if running >= self.settings.image_concurrency {
@@ -189,7 +202,22 @@ impl ImagePlugin {
                 )));
             }
         };
-        service.confirm(host, msg, prefix, retry, &slot).await?;
+        match command {
+            ImageCommand::ConfirmAll { prefix } => {
+                service.confirm_all(host, msg, &prefix, &slot).await?
+            }
+            ImageCommand::Confirm { prefix } => {
+                service
+                    .confirm(host, msg, prefix.as_deref(), false, &slot)
+                    .await?
+            }
+            ImageCommand::Retry { prefix } => {
+                service
+                    .confirm(host, msg, Some(&prefix), true, &slot)
+                    .await?
+            }
+            _ => unreachable!("仅确认或重试可领取生成名额"),
+        }
         Ok(None)
     }
 }
