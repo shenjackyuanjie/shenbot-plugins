@@ -1,13 +1,13 @@
 # Socket.IO + oicq 插件 API 2.0.6
 
-本文与 [ICA 类型声明](../ica_typing.py)、[PluginHost 声明](../shenbot_api.py) 及
-[管理员查询插件](../plugins/bridge_query.py) 一起维护。运行时对象由 Bot 的 Rust/PyO3
+本文与 [ICA 类型声明](../ica_typing.py)、[PluginHost 声明](../shenbot_api.py) 一起维护；
+管理员历史/搜索/媒体查询现已由原生 `admin` 插件（`native-plugins/admin/`）提供。运行时对象由 Bot 的 Rust/PyO3
 绑定提供，插件只在 `TYPE_CHECKING` 分支导入类型声明。
 
 ## 范围和结果语义
 
 本轮对齐以 Icalingua++ 独立 **Socket.IO + oicq Bridge** 的事件注册、类型和实际实现为准，
-当前参考 Bridge 的 `protocolVersion` 为 `2.26.7`，本指南对应 Bot **0.9.6** / ICA API **2.0.6**。
+当前参考 Bridge 的 `protocolVersion` 为 `2.26.10`（兼容 `2.26.7`），本指南对应 Bot **0.10.0** / ICA API **2.0.6**。
 Bot 发布版本、Python ICA API、Bridge 服务版本和 `protocolVersion` 分别管理；版本变更见
 [更新日志](../CHANGELOG.md)。本文不扩展 Milky、OneBot 或 Tailchat 的兼容行为，
 也不将 native 的窗口、截图、录音、拖拽、消息菜单等桌面 UI 搬到插件宿主。
@@ -27,7 +27,7 @@ Bot 发布版本、Python ICA API、Bridge 服务版本和 `protocolVersion` 分
 
 ## 管理员显式查询示例
 
-[bridge_query.py](../plugins/bridge_query.py) 是实际启用插件，不是仅供复制的类型示例：
+原 `bridge_query.py` 已迁入原生插件 `native-plugins/admin/`，功能与命令契约保持一致：
 
 | 命令 | 行为 |
 |---|---|

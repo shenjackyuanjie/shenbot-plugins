@@ -1,11 +1,11 @@
 # 名竞小工具（namer）命令说明
 
-[namerena.py](../plugins/namerena.py)（`plugin_id = namer`）把 namerena 的名字评估、评分和
+原生插件 `native-plugins/namer/`（`id = "namer"`）把 namerena 的名字评估、评分和
 Openbox 的几套命令行工具包成 Bot 命令。本文说明命令、依赖与 `/namer-todiy` 的导出格式。
 
 ## Rust 入口（ICA）
 
-新宿主加载 [namer-ext](../native-plugins/namer/)；[旧 Python 插件](../plugins/namerena.py) 和历史工具保留供回退。Rust 入口使用 `namer` ID；不要并行加载两个相同业务。按[迁移说明](shared-host.md)在统一清单注册。
+0.10 单进程宿主加载 [namer](../native-plugins/namer/)；旧 Python 逻辑已移至 [tools/namerena.py](../tools/namerena.py) 仅供离线历史重算工具复用，不再随 `plugins/` 自动加载，避免与原生 `namer` ID 冲突。按 [迁移说明](shared-host.md) 在统一清单注册。
 
 - 复用原 `[main]` 与 [配置示例](examples/namer.toml)。`support_dir` 指向 `plugins/namerena_support`；本地属性、队伍和 base 直接在 Rust 计算，评分与战斗仍使用原 Node/Bun 引擎。`tswn-cli` 必须提前构建，运行时不使用 `cargo run`。
 - `max_concurrent` 默认 2；单条最多 128 行非空输入、64 KiB。旧版名称前后空格属于输入。引擎挂起在首次超时后终止本次计算，已提交动作不会自动重试。
@@ -123,7 +123,8 @@ solo
 ## 验证
 
 ```powershell
-uv run --no-project --python 3.12 -m unittest discover -s tests -v
+cargo test --manifest-path native-plugins/Cargo.toml -p namer-ext
+uv run --no-project --no-cache --python 3.12 --with-requirements requirements.txt -m unittest discover -s tests -q
 ruff check .
 ```
 
@@ -151,7 +152,7 @@ ruff check .
 
 - `jobs`：来源元数据、插件版本、带版本的 `input/result JSONB`、状态、时间及发送受理事件。
 - `calls`：每次实际业务引擎调用的结构化输入/输出、引擎版本或资产摘要、退出码、耗时、错误分类。
-  本地 Python 属性计算同样记录；运行时版本查询不当作业务计算。
+  本地属性计算（Rust 原生或离线工具）同样记录；运行时版本查询不当作业务计算。
 - 输入按原命令保留组/成员/输入顺序、身份片段、武器片段、解析后的 DIY 覆盖、控制号及实际执行参数。
   本地 peek/team/base 使用各自真实的名字与空白规则；引擎 DSL 保存 `identity_parts` 等结构化词法，
   有效身份/隐式继承队伍/有效种子无法可靠解析时明确为 null、语义标为 engine_defined，

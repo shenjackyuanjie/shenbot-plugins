@@ -72,7 +72,7 @@ gemini_proxy = ""    # 可选 HTTP(S) 代理，独立于 openai_proxy
 迁移在事务和迁移锁内执行，不修改其他 schema，不创建扩展或提升数据库用户权限。
 当前结构版本为 6：从版本 5 升级只新增 `reference_sources` 来源索引，不改写旧任务或图片，生图服务首次使用时在迁移锁内自动升级。
 更早版本依次补建 `jobs.image_params`、参考图 `position`、`generation_attempt` 和 `jobs.execution_config`；旧任务保留原有后端和配置语义。旧版插件无法打开版本 6 归档，回滚前请先备份并核对结构版本。
-现有依赖已经包含 psycopg、Pillow，无需再引入 ORM 或独立数据库服务。
+原生插件直接使用 `tokio-postgres` 与 `image` crate，无需额外引入 ORM 或独立中间服务；回图直接通过进程内 `Image::from_bytes` 交付宿主，不经临时磁盘文件往返。
 
 ## 归档内容
 

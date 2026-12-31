@@ -1,5 +1,11 @@
 # 插件市场更新日志
 
+## 2026-12-31 0.10 深度清理、去耦合与原生插件统一
+
+- **依赖解耦与宿主改进**：断开 `ext-common` 对 `shenctl` 的反向依赖（不再把 CLI 依赖编入常驻 `shen_engine`），升级器自动定位 `native-plugins` 工作区并以逻辑插件 ID 发起构建；抽出共享 `ext_common::dsh` 断开 `image` 对 `codex` 的跨业务插件耦合；`host` 支持 `--help`、启动时自动清理 `.loaded/` 未占用历史影子副本并移除过时保留词；统一 `ds-monitor` 的 `windows-sys` 到 `0.61`。
+- **原生插件全面对齐 0.10 SDK**：同步 `HostSnapshot`、`Image::from_bytes` 进程内直传（移除 `image` 与 `noticer` 的临时文件/Base64 绕行）与独立 `on_system_message` 回调；修复 `noticer` 启动警告 `if/else` 反转 Bug；`admin` 签到、`noticer` 与 `query` 的 `/sr` 接入 `CommandRegistry`；`codex` 轮询迁移至 `HostClient::spawn`；`codex`、`image`、`namer` 接入 `ServiceStatus` 供 `/admin services` 查询；移除死代码 `build-shared.ps1`、`bootstrap/` 与 `admin::state::connection_snapshot`。
+- **清理停用 Python 插件、破损测试与冗余依赖**：删除全部 9 个 `*.py_disable` 插件、孤立字体 `NotoSansMonoCJKsc-VF.ttf` 与 8 个已失效测试；将旧 `plugins/namerena.py` 移至 `tools/namerena.py` 消除与原生 `namer` 的 ID 冲突；精简 `requirements.txt` 零引用依赖，更新 `shenbot_api.py` 至 `0.10.0` 并清理过时/重复文档。
+
 ## 2026-12-30 0.10 共享服务
 
 - 同步 Bot 的消息、房间成员与权限服务。Python 高层动作绑定当前回调连接；房间、好友、群与跨房搜索结果按 `allow_rooms` 过滤。隔离验收新增 Python 与原生共存、成员回包、越权拒绝和重连测试。

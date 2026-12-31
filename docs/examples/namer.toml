@@ -1,4 +1,4 @@
-# 可沿用 Python 版 namer.toml 的 [main]；示例中的相对路径基于宿主 working_dir。
+# 可沿用 Python 版 namer.toml 的 [main]；示例中的相对路径基于宿主启动目录。
 [main]
 use_bun = false
 use_tswn_compare = true
