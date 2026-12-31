@@ -386,6 +386,68 @@ select {
   background: #50555c;
   margin-right: 6px;
 }
+.moss:before {
+  background: #e38a34;
+}
+.compare-page {
+  padding: 20px;
+  max-height: 78dvh;
+  overflow: auto;
+}
+.compare-page p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comparison {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 14px;
+}
+.peer {
+  padding: 10px;
+  text-align: left;
+  min-width: 0;
+}
+.peer-image {
+  height: clamp(200px, 44dvh, 540px);
+  background: var(--page);
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 10px;
+  position: relative;
+}
+.peer-image img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: scale-down;
+}
+.peer .row {
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.peer .muted {
+  margin-top: 4px;
+}
+.see-peers {
+  width: 100%;
+  margin-top: 12px;
+  color: var(--accent);
+}
+@media (max-width: 720px) {
+  .comparison {
+    grid-auto-flow: row;
+  }
+  .peer-image {
+    height: 36dvh;
+  }
+  .compare-page {
+    padding: 12px;
+  }
+}
 .gemini:before {
   background: #5285df;
 }

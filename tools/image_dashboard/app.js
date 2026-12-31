@@ -10,7 +10,7 @@ theme.onchange = () => {
   applyTheme(theme.value);
   localStorage.setItem("theme", theme.value);
 };
-const names = { codex: "Codex", openai: "OpenAI", gemini: "Gemini", deepseek: "DeepSeek" };
+const names = { codex: "Codex", openai: "OpenAI", gemini: "Gemini", moss: "MOSS", deepseek: "DeepSeek" };
 const states = {
   succeeded: "已成功",
   generating: "生成中",
@@ -133,7 +133,7 @@ function overview({ settings: s, stats: m }) {
     s.channels.forEach((ch, i) =>
       channels.append(
         row(
-          ["GPT 绘图", "Nano Banana", "审核与润色"][i],
+          ["GPT 绘图", "Nano Banana", "MOSS 绘图", "审核与润色"][i],
           div(
             "",
             modelName(ch.name) + " · " + ch.model,
@@ -196,7 +196,11 @@ function card(job, i) {
     "row meta caption",
     span(
       job.state === "succeeded" ? "good" : "warn",
-      job.state === "succeeded" ? "已生成" : states[job.state] + " · 有原图",
+      job.state === "succeeded"
+        ? job.diff_id
+          ? "对比组 · 已生成"
+          : "已生成"
+        : states[job.state] + " · 有原图",
     ),
     span("size", `${job.width} × ${job.height}`),
   );
@@ -317,8 +321,36 @@ function requestInfo(step) {
   if (!output && !a.tool && !a.rewrite && !a.reason) box.append(div("muted", "没有可用的模型输出。"));
   return box;
 }
+function compare(job) {
+  const grid = div("comparison");
+  for (const peer of job.comparison) {
+    const title = modelName(peer.provider);
+    const photo = div("peer-image", peer.width ? picture("/image" + path(peer), title) : status(peer));
+    const label = peer.width ? `${peer.width} × ${peer.height}` : "暂无原图";
+    const cost = peer.seconds == null ? "" : ` · ${peer.seconds} 秒`;
+    const card = button(
+      "peer",
+      () => show(selected, peer.id, true),
+      photo,
+      div("row", node("strong", "provider " + peer.provider, title), status(peer)),
+      div("clip muted", peer.model || "模型未记录"),
+      div("muted", label + cost),
+      div("muted", `#${peer.id.slice(0, 8)} · 查看详情 ›`),
+    );
+    grid.append(card);
+  }
+  return div(
+    "compare-page",
+    node("h2", "", "同一提示词 · 多通道对比"),
+    grid,
+    node("h3", "", "生成提示词"),
+    node("p", "", job.reviewed_prompt || job.original_prompt),
+  );
+}
 function detail(job) {
   const info = div("details", div("row", status(job), span("muted", job.width ? "原图已归档" : "暂无原图")));
+  if (job.comparison?.length > 1)
+    info.append(button("see-peers", () => show(selected, job.id), "并排对比同组图片"));
   const layout = div("split");
   if (job.assets.length) {
     const viewer = div("viewer"),
@@ -395,19 +427,23 @@ function detail(job) {
   layout.append(info);
   return layout;
 }
-async function show(i) {
+async function show(i, id, individual = false) {
   if (!items[i]) return;
   selected = i;
-  const item = items[i],
+  const ident = id || items[i].id,
     request = ++detailVersion;
-  $("detailTitle").textContent = "任务 #" + item.id.slice(0, 8);
+  $("detailTitle").textContent = "任务 #" + ident.slice(0, 8);
   $("back").disabled = !i;
   $("forward").disabled = i === items.length - 1;
   $("detail").replaceChildren(div("empty", "正在读取详情…"));
   if (!$("dialog").open) $("dialog").showModal();
   try {
-    const data = await get("/api/job/" + item.id);
-    if (detailVersion === request) $("detail").replaceChildren(detail(data));
+    const data = await get("/api/job/" + ident);
+    if (detailVersion !== request) return;
+    if (!individual && data.comparison?.length > 1) {
+      $("detailTitle").textContent = "对比组 #" + data.diff_id.slice(0, 8);
+      $("detail").replaceChildren(compare(data));
+    } else $("detail").replaceChildren(detail(data));
   } catch {
     if (detailVersion === request)
       $("detail").replaceChildren(div("empty", "任务详情加载失败，请稍后再试。"));
@@ -436,6 +472,7 @@ function switchTab(to) {
       ? { unusual: "有图但未成功", succeeded: "已成功" }
       : { ...states, issues: "失败或结果未知" };
   delete options.started;
+  options.diff = "对比任务";
   $("state").replaceChildren(
     new Option("全部状态", ""),
     ...Object.entries(options).map(([k, v]) => new Option(v, k)),

@@ -123,6 +123,7 @@ def settings(path, c):
             channel(
                 "gemini", "gemini_image_model", "gemini-nano-banana-3", "gemini_api_key"
             ),
+            channel("moss", "moss_image_model", "moss-image-sft-1.0", "moss_api_key"),
             channel(
                 text,
                 text + "_model" if text == "deepseek" else "openai_text_model",
@@ -168,6 +169,7 @@ def summary(db):
 # 生成状态与是否已有原图是两个维度。优先关联创建原图的那次请求。
 BASE = """
  SELECT j.id,j.created_at,j.updated_at,j.generation_attempt,j.expires_at,
+ j.image_params->>'diff_id' AS diff_id,
  CASE WHEN j.state='awaiting_confirmation' AND j.expires_at<=now() THEN 'expired' ELSE j.state END state,
  j.state IN ('reviewing','generating') AND j.updated_at < now()-interval '30 minutes' AS stale,
  coalesce(r.provider,nullif(j.execution_config->>'image_backend',''),'codex') provider,
@@ -190,7 +192,9 @@ def jobs(db, params):
     args = []
     for key in ("provider", "state"):
         val = params.get(key, "")
-        if val == "issues" and key == "state":
+        if val == "diff" and key == "state":
+            filters.append("diff_id IS NOT NULL")
+        elif val == "issues" and key == "state":
             filters.append("state IN ('failed','unknown')")
         elif val == "unusual" and key == "state":
             filters.append("width IS NOT NULL AND state<>'succeeded'")
@@ -200,7 +204,7 @@ def jobs(db, params):
     term = params.get("q", "").strip()[:120].lower()
     if term:
         filters.append(
-            "strpos(lower(concat_ws(' ',id::text,original_prompt,reviewed_prompt,model)),%s)>0"
+            "strpos(lower(concat_ws(' ',id::text,diff_id,original_prompt,reviewed_prompt,model)),%s)>0"
         )
         args.append(term)
     if params.get("days") in ("1", "7", "30"):
@@ -212,7 +216,7 @@ def jobs(db, params):
     page = max(1, min(1000000, int(params.get("page", 1))))
     order = "coalesce(finished_at,updated_at)" if gallery else "created_at"
     sql = (
-        """SELECT id,created_at,updated_at,state,stale,provider,model,seconds,width,height,bytes,
+        """SELECT id,diff_id,created_at,updated_at,state,stale,provider,model,seconds,width,height,bytes,
         media_type,refs,finished_at,left(original_prompt,140) prompt,count(*) OVER() total
         FROM ("""
         + BASE
@@ -237,6 +241,22 @@ def detail(db, job):
     row = db.execute(BASE + " WHERE j.id=%s", (job,)).fetchone()
     if not row:
         return None
+    if row["diff_id"]:
+        row["comparison"] = db.execute(
+            "SELECT id,state,stale,model,provider,seconds,width,height FROM ("
+            + BASE
+            + """ WHERE j.image_params->>'diff_id'=%s AND j.account=%s AND j.room_id=%s AND j.sender_id=%s
+                AND j.original_prompt=%s AND j.reviewed_prompt IS NOT DISTINCT FROM %s
+            ) siblings ORDER BY CASE provider WHEN 'gemini' THEN 2 WHEN 'moss' THEN 3 ELSE 1 END LIMIT 3""",
+            (
+                row["diff_id"],
+                row["account"],
+                row["room_id"],
+                row["sender_id"],
+                row["original_prompt"],
+                row["reviewed_prompt"],
+            ),
+        ).fetchall()
     for key in ("account", "sender_id", "room_id"):
         row[key] = str(row[key])
     # 只返回审核和润色的展示字段，绝不把整个响应、加密字段或图片载荷发给浏览器。

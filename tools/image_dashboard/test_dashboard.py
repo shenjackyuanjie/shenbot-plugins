@@ -41,8 +41,11 @@ class DashboardTests(unittest.TestCase):
                 "dsh_account_email": "SELECTED@example.invalid",
                 "pg_connection": "synthetic-secret",
                 "gemini_api_key": "synthetic-secret",
+                "moss_api_key": "synthetic-secret",
             }
             view = archive.settings(path, c)
+            moss = next(ch for ch in view["channels"] if ch["name"] == "moss")
+            self.assertTrue(moss["configured"])
             self.assertTrue(view["login"]["email"].startswith("se"))
             for private in ("synthetic-secret", "synthetic-id", "selected@", folder):
                 self.assertNotIn(private, json.dumps(view))
