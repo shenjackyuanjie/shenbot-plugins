@@ -106,6 +106,10 @@ fn adapt(file: &str, mut s: String) -> String {
                 )
                 .replace("HelloAck", "HostSnapshot")
                 .replace(
+                    "path: Some(PathBuf::from(paths::readable(&path))),\n                base64: None,",
+                    "source: ica_ext_sdk::ImageSource::Path(PathBuf::from(paths::readable(&path))),",
+                )
+                .replace(
                     "self.log.attach(host.clone());",
                     "self.layer.attach(host.clone());",
                 );
