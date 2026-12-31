@@ -8,10 +8,11 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-fs2 = "0.4"
+fs2 = "0.4.3"
 serde_json.workspace = true
+hex.workspace = true
 sha2.workspace = true
-tempfile = "3"
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

@@ -9,9 +9,17 @@ use std::{
 
 fn digest(path: &Path) -> Result<String> {
     let mut f = fs::File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
-    let mut h = Sha256::new();
-    io::copy(&mut f, &mut h)?;
-    Ok(format!("{:x}", h.finalize()))
+    use std::io::Read;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = f.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hex::encode(hash.finalize()))
 }
 
 fn library(name: &str) -> String {

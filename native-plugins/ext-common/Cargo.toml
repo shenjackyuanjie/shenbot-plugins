@@ -6,7 +6,7 @@ rust-version.workspace = true
 description = "Shenbot 原生插件公共基础库：宿主日志桥接、服务诊断、自升级与 DSH 凭据读取"
 
 [dependencies]
-fs2 = "0.4"
+fs2 = "0.4.3"
 ica-ext-sdk = { workspace = true }
 serde_norway = { workspace = true }
 tokio = { workspace = true, features = ["process", "time"] }

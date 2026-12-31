@@ -9,7 +9,7 @@ use ica_ext_sdk::{
     HostClient, NewMessage, Room, SendMessage,
     commands::{Command, CommandRegistry},
 };
-use rand::Rng;
+use rand::RngExt;
 use tokio::{
     sync::watch,
     task::{AbortHandle, JoinSet},

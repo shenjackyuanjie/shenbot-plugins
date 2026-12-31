@@ -15,15 +15,16 @@ anyhow = { workspace = true }
 shen-runtime = { path = "../../../ica-bot/crates/shen-runtime" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+hex.workspace = true
 sha2 = { workspace = true }
 toml = { workspace = true }
 shenbot = { path = "../../../ica-bot/crates/shenbot" }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-libc = "0.2"
+libc = "0.2.192"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
 [lints.rust]
 unsafe_code = "deny"

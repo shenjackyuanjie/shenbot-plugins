@@ -43,7 +43,7 @@ fn main() {
         sources.push((file, text));
     }
     assert_eq!(
-        format!("{:x}", hash.finalize()),
+        hex::encode(hash.finalize()),
         SHA256,
         "web_craw 源码有变，须重新审核适配点，不能直接更新摘要"
     );

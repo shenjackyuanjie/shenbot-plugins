@@ -26,9 +26,17 @@ struct Build {
 static ABI: OnceLock<(String, String)> = OnceLock::new();
 fn digest(path: &Path) -> Result<String> {
     let mut f = fs::File::open(path)?;
+    use std::io::Read;
     let mut hash = Sha256::new();
-    std::io::copy(&mut f, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    let mut buffer = [0; 8192];
+    loop {
+        let n = f.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hex::encode(hash.finalize()))
 }
 pub fn init(dir: &Path) -> Result<()> {
     engine::ext_common::set_shared_directory(dir).map_err(anyhow::Error::msg)?;
