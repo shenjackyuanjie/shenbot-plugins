@@ -183,6 +183,7 @@ impl ImagePlugin {
         command: ImageCommand,
     ) -> Result<Option<String>, ImageError> {
         let (running, waiting, epoch) = self.image_slots.snapshot().await;
+        let target = service.resolve_generation(msg, command).await?;
         if running >= self.settings.image_concurrency {
             let _ = send_reply_text(
                 host,
@@ -202,22 +203,7 @@ impl ImagePlugin {
                 )));
             }
         };
-        match command {
-            ImageCommand::ConfirmAll { prefix } => {
-                service.confirm_all(host, msg, &prefix, &slot).await?
-            }
-            ImageCommand::Confirm { prefix } => {
-                service
-                    .confirm(host, msg, prefix.as_deref(), false, &slot)
-                    .await?
-            }
-            ImageCommand::Retry { prefix } => {
-                service
-                    .confirm(host, msg, Some(&prefix), true, &slot)
-                    .await?
-            }
-            _ => unreachable!("仅确认或重试可领取生成名额"),
-        }
+        service.execute_generation(host, msg, target, &slot).await?;
         Ok(None)
     }
 }

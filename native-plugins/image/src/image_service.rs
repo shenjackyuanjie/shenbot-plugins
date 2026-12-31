@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use crate::{
     archive::{
-        Archive, ArchiveError, DraftTarget, JobRow, MAX_REFERENCE_TOTAL_BYTES, MAX_REFERENCES,
-        MAX_REPLY_IMAGE_BYTES, ReferenceImages, Scope,
+        Archive, ArchiveError, DraftTarget, Generation, JobRow, MAX_REFERENCE_TOTAL_BYTES,
+        MAX_REFERENCES, MAX_REPLY_IMAGE_BYTES, ReferenceImages, Scope,
     },
     config::{ImageFamily, Settings, gemini_root},
     error_messages::{format_provider_error, format_transport_error},
@@ -408,7 +408,7 @@ fn params_label(execution: &Value, params: &BTreeMap<String, String>) -> String 
 }
 
 fn diff_preview(ids: &[Uuid], targets: &[DraftTarget], prompt: &str, direct: bool) -> String {
-    let root = &ids[0].to_string()[..8];
+    let root = &ids[0].to_string()[..4];
     let mode = if direct { "原始" } else { "润色后" };
     let mut lines = vec![format!(
         "对比组 {root} 待确认，共 {} 路，每路各生成 1 张并分别计费或消耗额度。\n共享{mode}提示词：{prompt}",
@@ -417,12 +417,12 @@ fn diff_preview(ids: &[Uuid], targets: &[DraftTarget], prompt: &str, direct: boo
     for (id, target) in ids.iter().zip(targets) {
         lines.push(format!(
             "{} · {} · {}",
-            &id.to_string()[..8],
+            &id.to_string()[..4],
             backend_label(&target.execution),
             params_label(&target.execution, &params_map_from_value(&target.params))
         ));
     }
-    lines.push(format!("10 分钟内有效，参数和参考图已固定。\n/image confirm {root} all 逐路生成全部待确认图片。\n也可逐项 /image confirm <编号> 或 /image cancel <编号>。"));
+    lines.push(format!("10 分钟内有效，参数和参考图已固定。\n本群仅有这一组待确认时，发 /image confirm 即可逐路生成。多组时用 /image confirm {root} all。\n也可逐项 /image confirm <编号> 或 /image cancel <编号>。"));
     lines.join("\n")
 }
 
@@ -661,7 +661,7 @@ impl ImageService {
         job_id: Uuid,
         stopped: &AtomicBool,
     ) -> Result<(Uuid, crate::providers::Parsed), ImageFailure> {
-        let short = &job_id.to_string()[..8];
+        let short = &job_id.to_string()[..4];
         let started = Instant::now();
         let request_id = archive
             .begin_request(
@@ -822,7 +822,7 @@ impl ImageService {
                 Some(&main.execution),
             )
             .await?;
-        let short = &job_id.to_string()[..8];
+        let short = &job_id.to_string()[..4];
         tracing::info!(
             job = short,
             chars,
@@ -851,7 +851,7 @@ impl ImageService {
         targets: &[DraftTarget],
     ) -> Result<String, ImageError> {
         let execution = &targets[0].execution;
-        let short = &job_id.to_string()[..8];
+        let short = &job_id.to_string()[..4];
         let stopped = AtomicBool::new(false);
 
         let build_review_call =
@@ -1057,7 +1057,7 @@ impl ImageService {
             .append_references(job.id, owner, &references)
             .await?;
         let merged = archive.images(job.id, "reference").await?;
-        let short = &job.id.to_string()[..8];
+        let short = &job.id.to_string()[..4];
         tracing::info!(
             job = short,
             added = references.images.len(),
@@ -1094,7 +1094,7 @@ impl ImageService {
         let archive = self.archive().await?;
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
-        let short = &job.id.to_string()[..8];
+        let short = &job.id.to_string()[..4];
         if job.image_params.get("diff_id").is_some() {
             return Err(ImageError::msg("对比任务参数已固定，请重新发起对比。"));
         }
@@ -1130,53 +1130,61 @@ impl ImageService {
         ))
     }
 
-    pub(crate) async fn confirm_all(
+    pub(crate) async fn resolve_generation(
+        &self,
+        msg: &NewMessage,
+        command: crate::commands::ImageCommand,
+    ) -> Result<Generation, ImageError> {
+        use crate::commands::ImageCommand;
+        let archive = self.archive().await?;
+        let owner = self.scope(msg)?;
+        let target = match command {
+            ImageCommand::Confirm { prefix: None } => {
+                archive
+                    .implicit_confirmation(owner.0, owner.1, msg.sender_id)
+                    .await?
+            }
+            ImageCommand::ConfirmAll { prefix } => {
+                Generation::Group(archive.owned_job_by_prefix(&prefix, owner).await?.id)
+            }
+            ImageCommand::Confirm {
+                prefix: Some(prefix),
+            } => Generation::single(archive.owned_job_by_prefix(&prefix, owner).await?, false),
+            ImageCommand::Retry { prefix } => {
+                Generation::single(archive.owned_job_by_prefix(&prefix, owner).await?, true)
+            }
+            _ => unreachable!("仅确认或重试可领取生成名额"),
+        };
+        Ok(target)
+    }
+
+    pub(crate) async fn execute_generation(
         &self,
         host: &HostClient,
         msg: &NewMessage,
-        prefix: &str,
+        target: Generation,
         slot: &SlotGuard,
     ) -> Result<(), ImageError> {
+        let root = match target {
+            Generation::Single { job, retry } => {
+                return self.generate(host, msg, *job, retry, slot).await;
+            }
+            Generation::Group(root) => root,
+        };
         let archive = self.archive().await?;
         let owner = self.scope(msg)?;
-        let root = archive.owned_job_by_prefix(prefix, owner).await?;
         slot.check_enabled().await?;
-        let jobs = archive.confirm_diff(root.id, owner).await?;
+        let jobs = archive.confirm_diff(root, owner).await?;
         // 单槽串行执行；独立确认闸门在每次派发前复查开关、权限及任务状态。
         for job in jobs {
             slot.check_enabled().await?;
             let label = backend_label(&job.execution_config);
-            let short = &job.id.to_string()[..8];
+            let short = &job.id.to_string()[..4];
             if let Err(err) = self.generate(host, msg, job, false, slot).await {
                 let _ = send_reply_text(host, msg, format!("{short} · {label}\n{err}")).await;
             }
         }
         Ok(())
-    }
-
-    pub async fn confirm(
-        &self,
-        host: &HostClient,
-        msg: &NewMessage,
-        prefix: Option<&str>,
-        retry: bool,
-        slot: &SlotGuard,
-    ) -> Result<(), ImageError> {
-        if retry && prefix.is_none() {
-            return Err(ImageError::msg(
-                "重试请指定任务：/image retry <8 位任务编号>。",
-            ));
-        }
-        let archive = self.archive().await?;
-        let owner = self.scope(msg)?;
-        let job = archive.resolve_job(prefix, owner).await?;
-        if prefix.is_none() && job.image_params.get("diff_id").is_some() {
-            return Err(ImageError::msg(format!(
-                "请指定对比通道：/image confirm {}。",
-                &job.id.to_string()[..8]
-            )));
-        }
-        self.generate(host, msg, job, retry, slot).await
     }
 
     async fn generate(
@@ -1189,7 +1197,7 @@ impl ImageService {
     ) -> Result<(), ImageError> {
         let archive = self.archive().await?;
         let owner = self.scope(msg)?;
-        let short = &job.id.to_string()[..8];
+        let short = &job.id.to_string()[..4];
         let params_map = params_map_from_value(&job.image_params);
         check_backend_params(&job.execution_config, &params_map)?;
 
@@ -1446,7 +1454,7 @@ impl ImageService {
         match archive.pending_job(owner).await {
             Ok(job) => Ok(format!(
                 "待确认任务 {}，10 分钟内有效。\n后端：{}",
-                &job.id.to_string()[..8],
+                &job.id.to_string()[..4],
                 backend_label(&job.execution_config)
             )),
             Err(err) => {
@@ -1473,7 +1481,7 @@ impl ImageService {
         let archive = self.archive().await?;
         let owner = self.scope(msg)?;
         let job = archive.resolve_job(prefix, owner).await?;
-        let short = &job.id.to_string()[..8];
+        let short = &job.id.to_string()[..4];
         archive.cancel(job.id, owner).await?;
         tracing::info!(job = short, "cancelled");
         Ok(format!("任务 {short} 已取消。"))

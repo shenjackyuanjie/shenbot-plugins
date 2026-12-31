@@ -17,7 +17,8 @@ pub const IMAGE_HELP: &str = "生图速查\n\
 /image diff [direct] <描述>：默认 GPT + Gemini + MOSS，带图时仅 GPT + Gemini，各通道分别计费。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
 /image on|off：宿主管理员全局开关生图。\n\
-/image confirm|cancel|status [编号]：确认、取消、查看。\n\
+/image confirm：确认本人唯一任务或整组对比；带 4 位编号只生成一路。\n\
+/image cancel|status [编号]：取消、查看。\n\
 /image set [编号] --max：按任务后端调整；GPT 为 Sunburst + 质量 max。\n\
 Flare：最快日常生图；Sunburst：能力最强，侧重精细编辑。\n\
 完整命令、参数与规则：/image help";
@@ -30,9 +31,9 @@ pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 仅支持 --size 宽x高，默认 1024x1024，每边 256–2048 且为 16 的倍数，总像素最多 2097152。\n\
 /image gpt|nano|gemini|moss direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
 /image diff [direct] <描述> [--size 宽x高]：纯文字默认 GPT + Gemini + MOSS；附图或引用图片时仅 GPT + Gemini。\n\
-对比参数固定；/image confirm <主编号> all 逐路生成并分别计费，也可按各编号单独确认或取消。\n\
+本人在本群只剩一组对比时，/image confirm 逐路生成并分别计费。多组用 /image confirm <主编号> all。\n\
 在命令消息里附图或引用带图消息即可改图，合计最多 5 张。\n\
-/image confirm|cancel|status [编号]：确认、取消或查看任务（仅一个待确认任务时可省略编号，对比确认须指定编号）。\n\
+/image confirm|cancel|status [编号]：带编号只操作单路。默认 4 位，重号用 8 位，管理员代确认须带编号。\n\
 草稿 10 分钟内有效，按预览中的后端和参数生成。\n\
 【确认前调整】\n\
 /image set [编号] <参数>：在确认前修改指定参数。\n\
@@ -238,6 +239,10 @@ pub(crate) const COMMANDS: CommandRegistry<Action> = CommandRegistry::new(&[
     Command::new("/image nano", Action::Create(ImageFamily::Gemini)).aliases(&["/image gemini"]),
 ]);
 
+pub(crate) fn valid_prefix(id: &str) -> bool {
+    matches!(id.len(), 4 | 8) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn parse_command(content: &str) -> Option<Result<ImageCommand, String>> {
     parse_with_references(content, false)
 }
@@ -260,34 +265,28 @@ fn parse_image(hit: CommandMatch<'_, Action>, has_images: bool) -> Result<ImageC
         Action::Switch(enabled) if args.is_empty() => Ok(ImageCommand::Switch(enabled)),
         Action::Switch(_) => Err("用法：/image on 或 /image off".into()),
         Action::Retry => {
-            if args.len() != 1 || args[0].len() != 8 {
-                return Err("用法：/image retry <8 位任务编号>（会再次消耗额度）".into());
+            if args.len() != 1 || !valid_prefix(args[0]) {
+                return Err("用法：/image retry <4 或 8 位任务编号>（会再次消耗额度）".into());
             }
             Ok(ImageCommand::Retry {
                 prefix: args[0].to_owned(),
             })
         }
         Action::Task(build) => match args.as_slice() {
-            [prefix, "all"] if hit.matched == "/image confirm" && prefix.len() == 8 => {
+            [prefix, "all"] if hit.matched == "/image confirm" && valid_prefix(prefix) => {
                 Ok(ImageCommand::ConfirmAll {
                     prefix: (*prefix).to_owned(),
                 })
             }
             [] => Ok(build(None)),
-            [prefix] if prefix.len() == 8 => Ok(build(Some((*prefix).to_owned()))),
-            _ => Err(format!(
-                "用法：{} [8 位任务编号]；只剩一个待确认任务时可省略编号。",
-                hit.matched
-            )),
+            [prefix] if valid_prefix(prefix) => Ok(build(Some((*prefix).to_owned()))),
+            _ => Err(format!("用法：{} [4 或 8 位任务编号]。", hit.matched)),
         },
         Action::Set => {
             let mut rest_tokens = args.as_slice();
             let mut prefix = None;
             if let Some(&first) = rest_tokens.first()
-                && first.len() == 8
-                && first
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && valid_prefix(first)
             {
                 prefix = Some(first.to_owned());
                 rest_tokens = &rest_tokens[1..];
@@ -360,7 +359,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn comparison_defaults_to_three_text_channels_but_batch_charges_are_explicit() {
+    fn comparison_defaults_to_three_channels_and_accepts_short_or_legacy_ids() {
         let parse = |cmd| parse_command(cmd).unwrap().unwrap();
         assert!(matches!(
             parse("/image diff 灯塔"),
@@ -396,6 +395,19 @@ mod tests {
             parse("/image confirm 0123abcd all"),
             ImageCommand::ConfirmAll { .. }
         ));
+        assert!(matches!(
+            parse("/image confirm"),
+            ImageCommand::Confirm { prefix: None }
+        ));
+        assert!(matches!(
+            parse("/image confirm a1b2"),
+            ImageCommand::Confirm { prefix: Some(_) }
+        ));
+        assert!(matches!(
+            parse("/image confirm A1B2 all"),
+            ImageCommand::ConfirmAll { .. }
+        ));
+        assert!(parse_command("/image confirm 012").unwrap().is_err());
         assert!(parse_command("/image retry 0123abcd all").unwrap().is_err());
     }
 

@@ -74,6 +74,21 @@ pub struct JobRow {
     pub forced_retry: bool,
 }
 
+/// 排队前锁定具体任务或组，不能等到获得名额再重新解释无编号命令。
+pub(crate) enum Generation {
+    Single { job: Box<JobRow>, retry: bool },
+    Group(Uuid),
+}
+
+impl Generation {
+    pub(crate) fn single(job: JobRow, retry: bool) -> Self {
+        Self::Single {
+            job: Box::new(job),
+            retry,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecentJobRow {
     pub short: String,
@@ -557,14 +572,10 @@ impl Archive {
         prefix: &str,
         owner: Scope,
     ) -> Result<JobRow, ArchiveError> {
-        static HEX8: OnceLock<Regex> = OnceLock::new();
-        let re = HEX8.get_or_init(|| Regex::new(r"^[0-9a-f]{8}$").unwrap());
-        if !re.is_match(prefix) {
-            return Err(ArchiveError::msg(
-                "任务编号格式不对，请输入 8 位十六进制编号。",
-            ));
+        if !crate::commands::valid_prefix(prefix) {
+            return Err(ArchiveError::msg("任务编号应为 4 位或 8 位十六进制字符。"));
         }
-        let pattern = format!("{prefix}%");
+        let pattern = format!("{}%", prefix.to_ascii_lowercase());
         let client = self.connect().await?;
         let rows = client
             .query(
@@ -577,13 +588,31 @@ impl Archive {
             )
             .await
             .map_err(Self::db_err)?;
-        if rows.len() != 1 {
+        if rows.len() > 1 {
+            let candidates = rows
+                .iter()
+                .map(|row| {
+                    let id: Uuid = row.get("id");
+                    let cfg: Value = row.get("execution_config");
+                    format!(
+                        "{} ({})",
+                        &id.to_string()[..8],
+                        cfg["image_backend"].as_str().unwrap_or("codex")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            return Err(ArchiveError::msg(format!(
+                "编号重号，未执行。请核对并使用 8 位编号：{candidates}"
+            )));
+        }
+        if rows.is_empty() {
             return Err(ArchiveError::msg("没有找到对应的任务，请检查任务编号。"));
         }
         Ok(job_from_row(&rows[0], false))
     }
 
-    pub async fn pending_job(&self, owner: Scope) -> Result<JobRow, ArchiveError> {
+    async fn pending_jobs(&self, owner: Scope) -> Result<Vec<JobRow>, ArchiveError> {
         let client = self.connect().await?;
         let rows = client
             .query(
@@ -600,17 +629,36 @@ impl Archive {
         if rows.is_empty() {
             return Err(ArchiveError::msg("当前没有待确认的任务。"));
         }
-        if rows.len() > 1 {
-            let listing: Vec<String> = rows
-                .iter()
-                .map(|r| r.get::<_, Uuid>("id").to_string()[..8].to_owned())
-                .collect();
-            return Err(ArchiveError::msg(format!(
-                "有多个待确认任务，请带上编号：{}",
-                listing.join("、")
-            )));
+        Ok(rows.iter().map(|r| job_from_row(r, false)).collect())
+    }
+
+    pub async fn pending_job(&self, owner: Scope) -> Result<JobRow, ArchiveError> {
+        let mut jobs = self.pending_jobs(owner).await?;
+        if jobs.len() > 1 {
+            return Err(multiple_pending(&jobs));
         }
-        Ok(job_from_row(&rows[0], false))
+        Ok(jobs.remove(0))
+    }
+
+    /// 无编号确认只能选中本人本群的一项普通任务或一个对比组，管理员也不例外。
+    pub(crate) async fn implicit_confirmation(
+        &self,
+        account: i64,
+        room: i64,
+        sender: i64,
+    ) -> Result<Generation, ArchiveError> {
+        let mut jobs = self.pending_jobs((account, room, Some(sender))).await?;
+        let group = jobs[0].image_params["diff_id"].as_str();
+        if let Some(id) = group
+            && jobs.iter().all(|job| job.image_params["diff_id"] == id)
+        {
+            let root = Uuid::parse_str(id).map_err(|_| ArchiveError::msg("对比组编号无效。"))?;
+            return Ok(Generation::Group(root));
+        }
+        if jobs.len() != 1 {
+            return Err(multiple_pending(&jobs));
+        }
+        Ok(Generation::single(jobs.remove(0), false))
     }
 
     pub async fn recent_jobs(
@@ -622,7 +670,7 @@ impl Archive {
         let rows = client
             .query(
                 &self.sql(
-                    "SELECT left(id::text,8) AS short, state, created_at FROM {schema}.jobs \
+                    "SELECT left(id::text,4) AS short, state, created_at FROM {schema}.jobs \
                      WHERE account=$1 AND room_id=$2 AND ($3::bigint IS NULL OR sender_id=$3) \
                      ORDER BY created_at DESC LIMIT $4",
                 ),
@@ -1631,6 +1679,28 @@ fn checked_image_data(rows: &[Row]) -> Result<Vec<Vec<u8>>, ArchiveError> {
         .collect()
 }
 
+fn multiple_pending(jobs: &[JobRow]) -> ArchiveError {
+    let mut options = Vec::new();
+    for job in jobs {
+        let choice = match job.image_params["diff_id"].as_str() {
+            Some(root) => format!("{} all", root.chars().take(4).collect::<String>()),
+            None => job.id.to_string()[..4].to_owned(),
+        };
+        if !options.contains(&choice) {
+            options.push(choice);
+        }
+    }
+    let ids = jobs
+        .iter()
+        .map(|job| job.id.to_string()[..8].to_owned())
+        .collect::<Vec<_>>();
+    ArchiveError::msg(format!(
+        "有多个待确认任务，请指定编号。\n确认：/image confirm {}\n单路编号：{}",
+        options.join(" 或 /image confirm "),
+        ids.join("、")
+    ))
+}
+
 fn job_from_row(row: &Row, forced_retry: bool) -> JobRow {
     JobRow {
         id: row.get("id"),
@@ -1738,6 +1808,46 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(
+            matches!(db.implicit_confirmation(1,-2,3).await.unwrap(),Generation::Group(id) if id==root)
+        );
+        assert!(db.implicit_confirmation(1, -2, 4).await.is_err());
+        // 同一群内其他人的草稿不能被无编号确认；本人有多项时不能猜。
+        let client = db.connect().await.unwrap();
+        let insert=db.sql("INSERT INTO {schema}.jobs(id,account,room_id,sender_id,source_message_id,original_prompt,state) VALUES ($1,1,-2,$2,$3,'test','awaiting_confirmation')");
+        let first = Uuid::parse_str("abcd1111-0000-4000-8000-000000000001").unwrap();
+        let second = Uuid::parse_str("abcd2222-0000-4000-8000-000000000002").unwrap();
+        client
+            .execute(&insert, &[&first, &4_i64, &"other"])
+            .await
+            .unwrap();
+        assert!(
+            matches!(db.implicit_confirmation(1,-2,3).await.unwrap(),Generation::Group(id) if id==root)
+        );
+        assert_eq!(
+            db.owned_job_by_prefix("ABCD", (1, -2, Some(4)))
+                .await
+                .unwrap()
+                .id,
+            first
+        );
+        client
+            .execute(&insert, &[&second, &3_i64, &"extra"])
+            .await
+            .unwrap();
+        assert!(db.implicit_confirmation(1, -2, 3).await.is_err());
+        assert!(
+            db.owned_job_by_prefix("abcd", (1, -2, None))
+                .await
+                .unwrap_err()
+                .0
+                .contains("重号")
+        );
+        assert_eq!(
+            db.owned_job_by_prefix("abcd2222", owner).await.unwrap().id,
+            second
+        );
+        db.cancel(second, owner).await.unwrap();
         assert!(db.confirm_diff(root, (1, -4, Some(3))).await.is_err());
         assert!(db.confirm_diff(root, (1, -2, Some(4))).await.is_err());
         db.cancel(ids[1], owner).await.unwrap();
