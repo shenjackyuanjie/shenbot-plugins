@@ -14,7 +14,7 @@ pub const IMAGE_HELP: &str = "生图速查\n\
 /image nano [--max] <描述>：Gemini（别名 gemini），--max = 4K + 高思考。\n\
 --res 8K：单独指定 8K，耗时和费用更高；可叠加 --max。\n\
 /image moss [direct] <描述>：MOSS 文生图，仅支持 --size。\n\
-/image diff [direct] [--moss] <描述>：GPT + Gemini 对比，可加 MOSS，各通道分别计费。\n\
+/image diff [direct] <描述>：默认 GPT + Gemini + MOSS，带图时仅 GPT + Gemini，各通道分别计费。\n\
 /image gpt direct <描述>：跳过润色，直接按原描述审核并确认。\n\
 /image on|off：宿主管理员全局开关生图。\n\
 /image confirm|cancel|status [编号]：确认、取消、查看。\n\
@@ -29,7 +29,7 @@ pub const IMAGE_DETAILED_HELP: &str = "生图完整帮助\n\
 /image moss <描述>：仅文生图，提示词最多 4000 字，关闭 MOSS 自动增强。\n\
 仅支持 --size 宽x高，默认 1024x1024，每边 256–2048 且为 16 的倍数，总像素最多 2097152。\n\
 /image gpt|nano|gemini|moss direct <描述> [参数]：跳过润色，按原描述审核并确认。\n\
-/image diff [direct] [--moss] <描述> [--size 宽x高]：GPT + Gemini 共享提示词，--moss 加第三路并禁用参考图。\n\
+/image diff [direct] <描述> [--size 宽x高]：纯文字默认 GPT + Gemini + MOSS；附图或引用图片时仅 GPT + Gemini。\n\
 对比参数固定；/image confirm <主编号> all 逐路生成并分别计费，也可按各编号单独确认或取消。\n\
 在命令消息里附图或引用带图消息即可改图，合计最多 5 张。\n\
 /image confirm|cancel|status [编号]：确认、取消或查看任务（仅一个待确认任务时可省略编号，对比确认须指定编号）。\n\
@@ -239,10 +239,19 @@ pub(crate) const COMMANDS: CommandRegistry<Action> = CommandRegistry::new(&[
 ]);
 
 pub fn parse_command(content: &str) -> Option<Result<ImageCommand, String>> {
-    COMMANDS.resolve(content.trim_start()).map(parse_image)
+    parse_with_references(content, false)
 }
 
-fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
+pub(crate) fn parse_with_references(
+    content: &str,
+    has_images: bool,
+) -> Option<Result<ImageCommand, String>> {
+    COMMANDS
+        .resolve(content.trim_start())
+        .map(|hit| parse_image(hit, has_images))
+}
+
+fn parse_image(hit: CommandMatch<'_, Action>, has_images: bool) -> Result<ImageCommand, String> {
     let args = hit.rest.split_whitespace().collect::<Vec<_>>();
     match hit.action {
         Action::HelpShort if args.is_empty() => Ok(ImageCommand::HelpShort),
@@ -295,11 +304,11 @@ fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
                 rest => (false, rest),
             };
             let diff = matches!(hit.action, Action::Diff);
-            let moss = diff && tokens.contains(&"--moss");
+            let explicit_moss = diff && tokens.contains(&"--moss");
             let tokens: Vec<_> = tokens
                 .iter()
                 .copied()
-                .filter(|t| !moss || *t != "--moss")
+                .filter(|t| !explicit_moss || *t != "--moss")
                 .collect();
             let (options, prompt) = split_image_options(&tokens)?;
             if prompt.is_empty() {
@@ -308,13 +317,16 @@ fn parse_image(hit: CommandMatch<'_, Action>) -> Result<ImageCommand, String> {
             let unknown = prompt.split_whitespace().any(|t| t.starts_with("--"));
             let Action::Create(family) = hit.action else {
                 if unknown || options.keys().any(|k| k != "size") {
-                    return Err(
-                        "对比仅支持 /image diff [direct] [--moss] <描述> [--size 宽x高]。".into(),
-                    );
+                    return Err("对比仅支持 /image diff [direct] <描述> [--size 宽x高]。".into());
                 }
                 if let Some(err) = options.get("size").and_then(|s| check_size(s)) {
                     return Err(err);
                 }
+                // MOSS 不支持参考图；旧命令显式要求 MOSS 时不能静默少生成一路。
+                if explicit_moss && has_images {
+                    return Err(crate::providers::moss::NO_REFERENCES.into());
+                }
+                let moss = !has_images;
                 if moss {
                     crate::providers::moss::size(&options)?;
                 }
@@ -348,18 +360,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn comparison_and_batch_charges_require_explicit_opt_in() {
+    fn comparison_defaults_to_three_text_channels_but_batch_charges_are_explicit() {
         let parse = |cmd| parse_command(cmd).unwrap().unwrap();
         assert!(matches!(
             parse("/image diff 灯塔"),
             ImageCommand::Diff {
-                moss: false,
+                moss: true,
                 direct: false,
                 ..
             }
         ));
         assert!(
-            matches!(parse("/image diff direct --moss 灯塔"), ImageCommand::Diff { moss: true, direct: true, prompt, .. } if prompt == "灯塔")
+            matches!(parse("/image diff direct 灯塔"), ImageCommand::Diff { moss: true, direct: true, prompt, .. } if prompt == "灯塔")
+        );
+        assert_eq!(parse("/image diff --moss 灯塔"), parse("/image diff 灯塔"));
+        assert!(matches!(
+            parse_with_references("/image diff 灯塔", true),
+            Some(Ok(ImageCommand::Diff { moss: false, .. }))
+        ));
+        assert!(
+            parse_with_references("/image diff --moss 灯塔", true)
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            parse_command("/image diff --size 2048x2048 灯塔")
+                .unwrap()
+                .is_err()
         );
         assert!(matches!(
             parse("/image confirm 0123abcd"),

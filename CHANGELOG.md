@@ -3,7 +3,7 @@
 ## 2026-12-31 MOSS 生图与跨通道对比
 
 - 映册新增 MOSS 通道筛选和配置状态，可按对比任务筛选并排查看同组原图、模型、耗时和失败状态。
-- `/image moss` 接入独立文生图通道，固定关闭平台润色。`/image diff` 共用审核与最终提示词对比 GPT 和 Gemini，可用 `--moss` 加第三路。明确预览计费通道，支持单路或整组确认。见[使用说明](docs/codex-image.md)。
+- `/image moss` 接入独立文生图通道，固定关闭平台润色。`/image diff` 和 `direct` 模式纯文字默认对比 GPT、Gemini、MOSS，附图或引用图片时仅对比 GPT 和 Gemini。明确预览计费通道，支持单路或整组确认。见[使用说明](docs/codex-image.md)。
 
 ## 2026-12-31 绘图后台看板
 

@@ -48,12 +48,12 @@ python -B -X utf8 tools/image_dashboard/server.py
 /image moss 一只纸鹤飞过晚霞
 /image moss direct --size 1536x1024 一只纸鹤飞过晚霞
 /image diff 一只纸鹤飞过晚霞
-/image diff --moss --size 1024x1024 一只纸鹤飞过晚霞
-/image diff direct --moss 一只纸鹤飞过晚霞
+/image diff --size 1024x1024 一只纸鹤飞过晚霞
+/image diff direct 一只纸鹤飞过晚霞
 ```
 
 - MOSS 仅文生图，尺寸默认 `1024x1024`，每边 256–2048、为 16 的倍数，最多 2,097,152 像素。只支持 `--size`。最终提示词不超过 4000 字。固定关闭平台增强 `prompt_enhance=false`。收到结果后由插件下载并验证 PNG，临时 URL 不入库。生成和下载均不自动重复提交，结果不明时不要重新发起收费请求。见[接口](https://platform.moss.cn/docs/reference/images-generations)及[价格](https://platform.moss.cn/pricing)。
-- `diff` 默认比较 GPT 与 Gemini，显式传 `--moss` 增加第三路。默认两路可共用参考图；带 MOSS 的组不支持参考图。共用一次前审、润色和后审；`direct` 放在 `diff` 后，跳过润色和后审。每路收到同一份最终提示词，按各自通道计费或消耗额度，建议指定 `--size 1024x1024` 统一画幅。Gemini 按比例选尺寸，不保证像素完全相同。
+- `diff` 纯文字默认比较 GPT、Gemini 和 MOSS，三路分别计费或消耗额度；未配置 MOSS 密钥时会提示配置，不会静默降级。附图或引用图片时自动只用 GPT 和 Gemini。兼容旧的 `--moss` 写法，显式指定它时仍拒绝参考图。共用一次前审、润色和后审；`direct` 放在 `diff` 后，跳过润色和后审。每路收到同一份最终提示词，按各自通道计费或消耗额度，建议指定 `--size 1024x1024` 统一画幅。Gemini 按比例选尺寸，不保证像素完全相同。
 - 预览会列出组主编号、各路编号及通道。10 分钟内发送 `/image confirm <主编号> all` 确认所有仍待确认的通道（串行生成，一组占一个并发名额）。**每路分别计费**，只有全部确认才会逐路发起；单独 `/image confirm <编号>` 只生成对应一路。`/image cancel <编号>` 只取消对应一路。整组确认不能重复领取，剩余有效草稿可按各自编号确认。对比草稿不能 `set` 或 `attach`，更改输入请新建对比。
 - 各路独立记录任务和结果，组号对应 GPT 主任务，审核记录在主任务。一个通道失败不会自动重发其他通道。映册筛选「对比任务」后点击任意组内任务即可并排查看，点击通道查看该路详情。
 

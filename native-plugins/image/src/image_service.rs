@@ -498,6 +498,13 @@ async fn fetch_reference(host: &HostClient, item: &MessageFile) -> Result<Vec<u8
     download_image(&url).await
 }
 
+pub(crate) fn has_image_references(msg: &NewMessage) -> bool {
+    msg.files
+        .iter()
+        .chain(msg.reply_to.iter().flat_map(|r| &r.files))
+        .any(|f| f.file_type.starts_with("image/"))
+}
+
 async fn reference_images<'a>(
     archive: &Archive,
     account: i64,
@@ -794,13 +801,7 @@ impl ImageService {
         if chars == 0 || chars > limit {
             return Err(ImageError::msg(format!("图片描述需为 1–{limit} 字。")));
         }
-        if families.contains(&ImageFamily::Moss)
-            && msg
-                .files
-                .iter()
-                .chain(msg.reply_to.iter().flat_map(|r| &r.files))
-                .any(|f| f.file_type.starts_with("image/"))
-        {
+        if families.contains(&ImageFamily::Moss) && has_image_references(msg) {
             return Err(ImageError::msg(moss::NO_REFERENCES));
         }
         let targets: Vec<_> = families

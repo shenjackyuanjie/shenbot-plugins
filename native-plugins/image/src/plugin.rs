@@ -278,7 +278,10 @@ impl PluginHandler for Handler {
         if UPGRADE.handle(&host, &msg).await {
             return;
         }
-        let Some(parsed) = commands::parse_command(&msg.content) else {
+        let Some(parsed) = commands::parse_with_references(
+            &msg.content,
+            crate::image_service::has_image_references(&msg),
+        ) else {
             return;
         };
 
