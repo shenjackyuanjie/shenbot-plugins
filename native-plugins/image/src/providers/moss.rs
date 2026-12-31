@@ -77,7 +77,7 @@ pub fn call(
         }),
         payload,
         headers: vec![("Authorization".into(), format!("Bearer {}", key.trim()))],
-        timeout_secs: 300,
+        timeout_secs: super::IMAGE_TIMEOUT_SECS,
         proxy: None,
         files: Vec::new(),
     })
@@ -85,7 +85,13 @@ pub fn call(
 
 pub(super) async fn download_result(result: HttpResult) -> Result<HttpResult, TransportError> {
     // 只把生成的状态和图片交给上层；错误体、usage 及响应头也可能回显密钥或签名。
-    let raw = if result.status == 200 {
+    let rejected = result
+        .body
+        .as_ref()
+        .and_then(|body| body.pointer("/error/code").or_else(|| body.get("code")))
+        .and_then(Value::as_str)
+        .is_some_and(super::is_content_rejection);
+    let raw = if result.status == 200 && !rejected {
         let link = result
             .body
             .as_ref()
@@ -99,7 +105,7 @@ pub(super) async fn download_result(result: HttpResult) -> Result<HttpResult, Tr
     };
     Ok(HttpResult {
         status: result.status,
-        body: None,
+        body: rejected.then(|| json!({"rejected":true})),
         raw,
         request_id: None,
     })
@@ -110,6 +116,13 @@ pub(super) fn parse(result: &HttpResult, model: &str) -> Result<Parsed, Provider
         http_status: Some(result.status),
         ..ProviderError::simple(code)
     };
+    if result
+        .body
+        .as_ref()
+        .is_some_and(|body| body["rejected"] == true)
+    {
+        return Err(failed("CONTENT_REJECTED"));
+    }
     if result.status != 200 {
         return Err(failed("UPSTREAM_HTTP_ERROR"));
     }
@@ -146,6 +159,12 @@ mod tests {
         let failed = download_result(response(200)).await.unwrap_err();
         assert_eq!(failed.code, "MOSS_DOWNLOAD_FAILED");
         assert!(!format!("{failed:?}").contains("private"));
+        let mut denied = response(403);
+        denied.body =
+            Some(json!({"error":{"code":"safety_guardrail_blocked","message":"private"}}));
+        let safe = download_result(denied).await.unwrap();
+        assert!(matches!(parse(&safe, "test"),Err(error) if error.code == "CONTENT_REJECTED"));
+        assert!(!safe.body.unwrap().to_string().contains("private"));
         let mut result = download_result(response(401)).await.unwrap();
         assert!(result.body.is_none() && result.request_id.is_none() && result.raw.is_empty());
         let mut png = Cursor::new(Vec::new());

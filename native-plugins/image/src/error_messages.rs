@@ -15,10 +15,7 @@ const QUOTA_HINT: (&str, &str) = (
 fn code_hint(code: &str) -> Option<(&'static str, &'static str)> {
     match code {
         "insufficient_quota" => Some(QUOTA_HINT),
-        "moderation_blocked" => Some((
-            "上游内容审核未通过",
-            "请调整描述或参考图后再试；管理员可用 retry 重试。",
-        )),
+        "moderation_blocked" => Some(("上游内容审核未通过", "请调整描述或参考图后重新发起。")),
         "credit_balance_exhausted" => Some(("账户预付余额已用完", "请充值后再试。")),
         "organization_spend_limit_exceeded" => {
             Some(("已达到组织支出上限", "请在控制台调高组织支出上限后再试。"))
@@ -126,8 +123,8 @@ fn local_hint(code: &str) -> Option<(&'static str, &'static str)> {
         "AUTH_EXPIRED" => type_hint("authentication_error"),
         "ACCESS_REFUSED" => type_hint("permission_error"),
         "RATE_LIMITED" => http_hint(429),
-        "TIMEOUT_UNCERTAIN" => Some(("请求超时", "请查看任务记录确认结果。")),
-        "NETWORK_UNCERTAIN" => Some(("网络连接中断", "请查看任务记录确认结果。")),
+        "TIMEOUT_UNCERTAIN" => Some(("请求超时", "未收到完整结果，上游仍可能已执行。")),
+        "NETWORK_UNCERTAIN" => Some(("网络连接中断", "未收到完整结果，上游仍可能已执行。")),
         "CANCELLED_BEFORE_DISPATCH" => Some(("请求已取消", "任务已停止。")),
         "INVALID_JSON" => Some(("上游返回内容无法解析", "请查看任务记录确认结果。")),
         "INVALID_REWRITE" => Some(("润色结果格式异常", "请重新发起任务。")),

@@ -121,7 +121,7 @@ pub fn call(
         headers: vec![("x-goog-api-key".into(), key.trim().into())],
         payload: json!({"contents":[{"role":"user", "parts":parts}], "generationConfig":generation}),
         archive_payload,
-        timeout_secs: 300,
+        timeout_secs: super::IMAGE_TIMEOUT_SECS,
         proxy: (!proxy.is_empty()).then(|| proxy.to_owned()),
         files: Vec::new(),
     })

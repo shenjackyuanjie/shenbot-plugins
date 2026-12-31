@@ -3,6 +3,19 @@
 pub mod gemini;
 pub mod moss;
 
+pub(super) const IMAGE_TIMEOUT_SECS: u64 = 600;
+
+pub(crate) fn is_content_rejection(code: &str) -> bool {
+    matches!(
+        code,
+        "CONTENT_REJECTED"
+            | "moderation_blocked"
+            | "content_policy_violation"
+            | "safety_guardrail_blocked"
+            | "prompt_enhancement_refused"
+    )
+}
+
 use std::{fmt, io::Cursor, sync::atomic::AtomicBool};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -209,7 +222,7 @@ impl Call {
                 && err_obj
                     .and_then(|e| e.get("code"))
                     .and_then(Value::as_str)
-                    .is_some_and(|c| matches!(c, "moderation_blocked" | "content_policy_violation"))
+                    .is_some_and(is_content_rejection)
             {
                 return Err(ProviderError {
                     code: "CONTENT_REJECTED",
@@ -700,7 +713,7 @@ pub fn codex_call(
             ("originator".into(), "pi".into()),
             ("User-Agent".into(), "shenbot-codex-image/0.1".into()),
         ],
-        timeout_secs: 300,
+        timeout_secs: IMAGE_TIMEOUT_SECS,
         proxy: None,
         files: Vec::new(),
     })
@@ -871,7 +884,7 @@ pub fn openai_image_call(
             ("Authorization".into(), format!("Bearer {}", api_key.trim())),
             ("Accept".into(), "application/json".into()),
         ],
-        timeout_secs: 300,
+        timeout_secs: IMAGE_TIMEOUT_SECS,
         proxy: (!proxy.trim().is_empty()).then(|| proxy.trim().to_owned()),
         files,
     })

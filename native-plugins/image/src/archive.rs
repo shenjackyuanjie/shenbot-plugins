@@ -71,7 +71,9 @@ pub struct JobRow {
     pub image_params: Value,
     pub execution_config: Value,
     pub state: String,
-    pub forced_retry: bool,
+    pub generation_attempt: i32,
+    // 仅本次成功领取整组确认的内存快照可在等待前一路时跨过草稿到期时间。
+    batch_confirmed: bool,
 }
 
 /// 排队前锁定具体任务或组，不能等到获得名额再重新解释无编号命令。
@@ -580,7 +582,7 @@ impl Archive {
         let rows = client
             .query(
                 &self.sql(
-                    "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state \
+                    "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state,generation_attempt \
                      FROM {schema}.jobs WHERE id::text LIKE $1 AND account=$2 AND room_id=$3 \
                      AND ($4::bigint IS NULL OR sender_id=$4)",
                 ),
@@ -609,7 +611,7 @@ impl Archive {
         if rows.is_empty() {
             return Err(ArchiveError::msg("没有找到对应的任务，请检查任务编号。"));
         }
-        Ok(job_from_row(&rows[0], false))
+        Ok(job_from_row(&rows[0]))
     }
 
     async fn pending_jobs(&self, owner: Scope) -> Result<Vec<JobRow>, ArchiveError> {
@@ -617,7 +619,7 @@ impl Archive {
         let rows = client
             .query(
                 &self.sql(
-                    "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state \
+                    "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state,generation_attempt \
                      FROM {schema}.jobs WHERE account=$1 AND room_id=$2 \
                      AND ($3::bigint IS NULL OR sender_id=$3) \
                      AND state='awaiting_confirmation' AND expires_at>now() ORDER BY created_at",
@@ -629,7 +631,7 @@ impl Archive {
         if rows.is_empty() {
             return Err(ArchiveError::msg("当前没有待确认的任务。"));
         }
-        Ok(rows.iter().map(|r| job_from_row(r, false)).collect())
+        Ok(rows.iter().map(job_from_row).collect())
     }
 
     pub async fn pending_job(&self, owner: Scope) -> Result<JobRow, ArchiveError> {
@@ -1054,7 +1056,7 @@ impl Archive {
         Ok((row.get("image_params"), row.get("execution_config")))
     }
 
-    /// 整组确认只领取一次。每路真正派发前再独立 claim，取消、过期和关停仍然有效。
+    /// 在草稿有效期内一次领取整组。每路真正派发前独立检查取消、权限和开关。
     pub(crate) async fn confirm_diff(
         &self,
         root: Uuid,
@@ -1079,12 +1081,12 @@ impl Archive {
         let sender: i64 = main.get("sender_id");
         let digest: String = main.get("approval_digest");
         let rows = tx.query(&self.sql(
-            "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state \
+            "SELECT id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state,generation_attempt \
              FROM {schema}.jobs WHERE account=$1 AND room_id=$2 AND sender_id=$3 AND approval_digest=$4 \
              AND image_params->>'diff_id'=$5 AND expires_at>now() \
              ORDER BY CASE WHEN id=$6 THEN 0 WHEN execution_config->>'image_backend'='gemini' THEN 1 ELSE 2 END"
         ), &[&owner.0, &owner.1, &sender, &digest, &root.to_string(), &root]).await.map_err(Self::db_err)?;
-        let jobs: Vec<_> = rows.iter().map(|r| job_from_row(r, false)).collect();
+        let jobs: Vec<_> = rows.iter().map(job_from_row).collect();
         if !(2..=3).contains(&jobs.len())
             || jobs[0].id != root
             || !matches!(
@@ -1104,7 +1106,7 @@ impl Archive {
                 "对比组不完整或草稿不一致，已停止整组确认。",
             ));
         }
-        let pending: Vec<_> = jobs
+        let mut pending: Vec<_> = jobs
             .into_iter()
             .filter(|j| j.state == "awaiting_confirmation")
             .collect();
@@ -1119,14 +1121,18 @@ impl Archive {
         )
         .await?;
         tx.commit().await.map_err(Self::db_err)?;
+        for job in &mut pending {
+            job.batch_confirmed = true;
+        }
         Ok(pending)
     }
 
-    pub async fn claim_confirmation(
+    pub(crate) async fn claim_confirmation(
         &self,
-        job_id: Uuid,
+        selected: &JobRow,
         owner: Scope,
     ) -> Result<JobRow, ArchiveError> {
+        let job_id = selected.id;
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
         let row = tx
@@ -1134,10 +1140,10 @@ impl Archive {
                 &self.sql(
                     "UPDATE {schema}.jobs SET state='generating',updated_at=now() WHERE id=$1 AND account=$2 \
                      AND room_id=$3 AND ($4::bigint IS NULL OR sender_id=$4) \
-                     AND state='awaiting_confirmation' AND expires_at>now() \
-                     RETURNING id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state",
+                     AND state='awaiting_confirmation' AND (expires_at>now() OR $5) \
+                     RETURNING id,sender_id,reviewed_prompt,original_prompt,approval_digest,image_params,execution_config,state,generation_attempt",
                 ),
-                &[&job_id, &owner.0, &owner.1, &owner.2],
+                &[&job_id, &owner.0, &owner.1, &owner.2,&selected.batch_confirmed],
             )
             .await
             .map_err(Self::db_err)?;
@@ -1146,7 +1152,7 @@ impl Archive {
                 "任务当前无法确认，可能已过期、已确认或不属于你。",
             ));
         };
-        let job = job_from_row(&row, false);
+        let job = job_from_row(&row);
         self.insert_event(
             &tx,
             job_id,
@@ -1164,11 +1170,11 @@ impl Archive {
         owner: Scope,
         source_id: &str,
         operator_id: Option<i64>,
+        expected_attempt: i32,
     ) -> Result<JobRow, ArchiveError> {
         if source_id.is_empty() {
             return Err(ArchiveError::msg("重试命令缺少可靠消息来源。"));
         }
-        let administrator = owner.2.is_none();
         let mut client = self.connect().await?;
         let tx = client.transaction().await.map_err(Self::db_err)?;
 
@@ -1188,19 +1194,26 @@ impl Archive {
         let state: String = job.get("state");
         let digest: Option<String> = job.get("approval_digest");
         let attempt: i32 = job.get("generation_attempt");
-        if state == "blocked" && !administrator {
+        if attempt != expected_attempt {
             return Err(ArchiveError::msg(
-                "该任务未通过上游审核，需要管理员才能重试。",
+                "排队期间该任务已被重试，请查看最新状态。",
             ));
         }
-        if !matches!(state.as_str(), "failed" | "blocked") || digest.is_none() {
-            return Err(ArchiveError::msg("只能重试已确认且失败的生图任务。"));
+        if state == "blocked" {
+            return Err(ArchiveError::msg(
+                "审核未通过，请修改描述或参考图后重新发起。",
+            ));
+        }
+        if !matches!(state.as_str(), "failed" | "unknown") || digest.is_none() {
+            return Err(ArchiveError::msg(
+                "只能重试已确认且生成失败或结果未知的任务。",
+            ));
         }
 
         let previous = tx
             .query_opt(
                 &self.sql(
-                    "SELECT id,state,http_status,error_code,response_payload->'error'->>'code' AS upstream_error_code \
+                    "SELECT id,state,error_code,response_payload->'error'->>'code' AS upstream_error_code \
                      FROM {schema}.requests WHERE job_id=$1 AND stage='generate' AND generation_attempt=$2",
                 ),
                 &[&job_id, &attempt],
@@ -1208,30 +1221,23 @@ impl Archive {
             .await
             .map_err(Self::db_err)?;
 
-        let rejected = previous.as_ref().is_some_and(|p| {
-            p.get::<_, Option<String>>("error_code").as_deref() == Some("CONTENT_REJECTED")
-                || p.get::<_, Option<String>>("upstream_error_code").as_deref()
-                    == Some("moderation_blocked")
-        });
-        if rejected && (!administrator || operator_id.is_none_or(|id| id == 0)) {
-            return Err(ArchiveError::msg(
-                "该任务未通过上游审核，需要管理员才能重试。",
-            ));
-        }
-        if state == "blocked" && !rejected {
-            return Err(ArchiveError::msg("该任务在提示词阶段未通过，请重新发起。"));
-        }
         let Some(prev) = previous else {
-            return Err(ArchiveError::msg(
-                "该任务失败原因不明确，暂不支持重试，请重新发起。",
-            ));
+            return Err(ArchiveError::msg("没有已确认的生成请求，请重新发起。"));
         };
-        let prev_state: String = prev.get("state");
-        let prev_http: Option<i32> = prev.get("http_status");
-        if prev_state != "failed" || !prev_http.is_some_and(|s| (400..=599).contains(&s)) {
+        let code: Option<String> = prev.get("error_code");
+        let upstream: Option<String> = prev.get("upstream_error_code");
+        if [code.as_deref(), upstream.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(crate::providers::is_content_rejection)
+        {
             return Err(ArchiveError::msg(
-                "该任务失败原因不明确，暂不支持重试，请重新发起。",
+                "上游内容审核未通过，请修改描述或参考图后重新发起。",
             ));
+        }
+        let prev_state: &str = prev.get("state");
+        if !matches!(prev_state, "failed" | "unknown") {
+            return Err(ArchiveError::msg("上次生成尚未结束或已成功，不能重试。"));
         }
 
         let replay = tx
@@ -1273,13 +1279,13 @@ impl Archive {
                 "attempt": new_attempt,
                 "source_message_id": source_id,
                 "digest": digest,
-                "forced": rejected,
+                "previous_state": prev_state,
                 "operator_id": operator_id.or(owner.2),
             }),
         )
         .await?;
         tx.commit().await.map_err(Self::db_err)?;
-        Ok(job_from_row(&updated, rejected))
+        Ok(job_from_row(&updated))
     }
 
     pub async fn cancel(&self, job_id: Uuid, owner: Scope) -> Result<(), ArchiveError> {
@@ -1290,7 +1296,7 @@ impl Archive {
                 &self.sql(
                     "UPDATE {schema}.jobs SET state='cancelled',updated_at=now() WHERE id=$1 AND account=$2 \
                      AND room_id=$3 AND ($4::bigint IS NULL OR sender_id=$4) \
-                     AND state IN ('reviewing','awaiting_confirmation','generating','failed','blocked') RETURNING id",
+                     AND state IN ('reviewing','awaiting_confirmation','generating','failed','unknown','blocked') RETURNING id",
                 ),
                 &[&job_id, &owner.0, &owner.1, &owner.2],
             )
@@ -1701,7 +1707,7 @@ fn multiple_pending(jobs: &[JobRow]) -> ArchiveError {
     ))
 }
 
-fn job_from_row(row: &Row, forced_retry: bool) -> JobRow {
+fn job_from_row(row: &Row) -> JobRow {
     JobRow {
         id: row.get("id"),
         sender_id: row.get("sender_id"),
@@ -1711,7 +1717,8 @@ fn job_from_row(row: &Row, forced_retry: bool) -> JobRow {
         image_params: row.get("image_params"),
         execution_config: row.get("execution_config"),
         state: row.get("state"),
-        forced_retry,
+        generation_attempt: row.get("generation_attempt"),
+        batch_confirmed: false,
     }
 }
 
@@ -1864,10 +1871,74 @@ mod tests {
         let generate =
             || db.begin_request(Some(id), "moss", "generate", model, &call.archive_payload);
         assert!(generate().await.is_err());
-        db.claim_confirmation(id, owner).await.unwrap();
-        assert!(db.claim_confirmation(id, owner).await.is_err());
-        generate().await.unwrap();
+        // 整组已在有效期内确认，前一路耗时不能让后一路失去授权。
+        client
+            .execute(
+                &db.sql(
+                    "UPDATE {schema}.jobs SET expires_at=now()-interval '1 minute' WHERE id=$1",
+                ),
+                &[&id],
+            )
+            .await
+            .unwrap();
+        let single = db
+            .owned_job_by_prefix(&id.to_string()[..8], owner)
+            .await
+            .unwrap();
+        assert!(db.claim_confirmation(&single, owner).await.is_err());
+        db.claim_confirmation(&jobs[1], owner).await.unwrap();
+        assert!(db.claim_confirmation(&jobs[1], owner).await.is_err());
+        let first_request = generate().await.unwrap();
         assert!(generate().await.is_err());
+        db.finish_request(
+            first_request,
+            "unknown",
+            None,
+            None,
+            None,
+            Some("TIMEOUT_UNCERTAIN"),
+            None,
+        )
+        .await
+        .unwrap();
+        db.finish_job(id, "unknown").await.unwrap();
+        let retry = |source, attempt| db.claim_retry(id, owner, source, Some(3), attempt);
+        let (a, b) = tokio::join!(retry("again", 0), retry("again", 0));
+        assert_ne!(a.is_ok(), b.is_ok());
+        let second_request = generate().await.unwrap();
+        db.finish_request(
+            second_request,
+            "failed",
+            None,
+            Some(200),
+            None,
+            Some("INVALID_IMAGE_DATA"),
+            None,
+        )
+        .await
+        .unwrap();
+        db.finish_job(id, "failed").await.unwrap();
+        assert!(retry("again", 1).await.is_err());
+        assert!(retry("stale", 0).await.is_err());
+        retry("fresh", 1).await.unwrap();
+        let last = generate().await.unwrap();
+        db.finish_request(
+            last,
+            "failed",
+            Some(&json!({"error":{"code":"moderation_blocked"}})),
+            Some(400),
+            None,
+            Some("UPSTREAM_HTTP_ERROR"),
+            None,
+        )
+        .await
+        .unwrap();
+        db.finish_job(id, "failed").await.unwrap();
+        assert!(
+            db.claim_retry(id, (1, -2, None), "admin", Some(9), 2)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

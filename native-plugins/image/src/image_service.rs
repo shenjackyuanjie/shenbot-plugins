@@ -1151,7 +1151,18 @@ impl ImageService {
                 prefix: Some(prefix),
             } => Generation::single(archive.owned_job_by_prefix(&prefix, owner).await?, false),
             ImageCommand::Retry { prefix } => {
-                Generation::single(archive.owned_job_by_prefix(&prefix, owner).await?, true)
+                let job = archive.owned_job_by_prefix(&prefix, owner).await?;
+                if job.state == "blocked" {
+                    return Err(ImageError::msg(
+                        "审核未通过，请修改描述或参考图后重新发起。",
+                    ));
+                }
+                if !matches!(job.state.as_str(), "unknown" | "failed") {
+                    return Err(ImageError::msg(
+                        "只能重试已确认且生成失败或结果未知的任务。",
+                    ));
+                }
+                Generation::single(job, true)
             }
             _ => unreachable!("仅确认或重试可领取生成名额"),
         };
@@ -1223,30 +1234,28 @@ impl ImageService {
         slot.check_enabled().await?;
         let claimed = if retry {
             archive
-                .claim_retry(job.id, owner, &msg.msg_id, Some(msg.sender_id))
+                .claim_retry(
+                    job.id,
+                    owner,
+                    &msg.msg_id,
+                    Some(msg.sender_id),
+                    job.generation_attempt,
+                )
                 .await?
         } else {
-            archive.claim_confirmation(job.id, owner).await?
+            archive.claim_confirmation(&job, owner).await?
         };
         let delegated = claimed.sender_id != msg.sender_id;
-        let forced = retry && claimed.forced_retry;
         let params = params_map_from_value(&claimed.image_params);
         let images = archive.images(claimed.id, "reference").await?;
         tracing::info!(
             job = short,
             references = images.len(),
-            forced,
             mode = if retry { "retry" } else { "confirmed" },
             "starting generation"
         );
 
-        let prefix_tag = if forced {
-            "管理员强制重试："
-        } else if delegated {
-            "管理员代办："
-        } else {
-            ""
-        };
+        let prefix_tag = if delegated { "管理员代办：" } else { "" };
         let action_word = if retry {
             "已开始重试（会再次消耗生成额度）"
         } else {
@@ -1353,14 +1362,14 @@ impl ImageService {
         let generation_time = format!("{:.1}s", started.elapsed().as_secs_f64());
 
         if let Err(err) = gen_result {
-            let (code, http_status, detail) = match &err {
-                ImageFailure::Provider(p) => (p.code, p.http_status, format_provider_error(p)),
-                ImageFailure::Transport(t) => (t.code, None, format_transport_error(t.code)),
+            let (code, detail) = match &err {
+                ImageFailure::Provider(p) => (p.code, format_provider_error(p)),
+                ImageFailure::Transport(t) => (t.code, format_transport_error(t.code)),
                 ImageFailure::Archive(a) => {
                     let _ = archive.finish_job(claimed.id, "failed").await;
                     return Err(ImageError::from(ArchiveError::msg(a.0.clone())));
                 }
-                ImageFailure::User(u) => ("USER_ERROR", None, u.clone()),
+                ImageFailure::User(u) => ("USER_ERROR", u.clone()),
             };
             let state = if code == "CONTENT_REJECTED" {
                 "blocked"
@@ -1371,30 +1380,19 @@ impl ImageService {
             };
             let _ = archive.finish_job(claimed.id, state).await;
             tracing::warn!(job = short, state, code, "generate failed");
-            let header = format!("任务 {short} 生成失败\n{detail}");
-            if code == "CONTENT_REJECTED" && http_status == Some(200) {
-                return Err(ImageError::msg(format!(
-                    "{header}\n请调整描述或参考图后重新发起。"
-                )));
-            }
-            if code == "CONTENT_REJECTED" {
-                return Err(ImageError::msg(format!(
-                    "{header}\n管理员可发送 /image retry {short} 强制重试（会再次消耗额度）。"
-                )));
-            }
-            if http_status.is_some_and(|s| (400..=599).contains(&s)) {
-                return Err(ImageError::msg(format!(
-                    "{header}\n发送 /image retry {short} 可按原内容重试（会再次消耗额度）。"
-                )));
-            }
-            if code.starts_with("INVALID_") {
-                return Err(ImageError::msg(format!(
-                    "{header}\n请修正配置或参数后重新发起。"
-                )));
-            }
-            return Err(ImageError::msg(format!(
-                "{header}\n请用 /image status {short} 查看任务记录。"
-            )));
+            let header = if state == "unknown" {
+                format!("任务 {short} 生成结果未知（已等待 {generation_time}）\n{detail}")
+            } else {
+                format!("任务 {short} 生成失败\n{detail}")
+            };
+            let hint = if code == "CONTENT_REJECTED" {
+                "请调整描述或参考图后重新发起，审核拒绝不能重试。".to_owned()
+            } else {
+                format!(
+                    "如需按原内容重新生成，发送 /image retry {short}。上次可能已计费，重试将再次消耗额度。"
+                )
+            };
+            return Err(ImageError::msg(format!("{header}\n{hint}")));
         }
 
         if !archive.finish_job(claimed.id, "succeeded").await? {
@@ -1445,8 +1443,13 @@ impl ImageService {
         let owner = self.scope(msg)?;
         if let Some(p) = prefix {
             let job = archive.owned_job_by_prefix(p, owner).await?;
+            let advice = if job.state == "unknown" {
+                format!("\n上游可能已执行。如需重新生成：/image retry {p}（可能重复计费）。")
+            } else {
+                String::new()
+            };
             return Ok(format!(
-                "任务 {p} 当前状态：{}。\n后端：{}",
+                "任务 {p} 当前状态：{}。\n后端：{}{advice}",
                 job.state,
                 backend_label(&job.execution_config)
             ));

@@ -152,7 +152,16 @@ pub async fn post_request(
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(timeout_secs));
-    if url == MOSS_IMAGE_GENERATIONS_URL {
+    if gemini
+        || matches!(
+            url,
+            MOSS_IMAGE_GENERATIONS_URL
+                | CODEX_IMAGE_GENERATIONS_URL
+                | CODEX_IMAGE_EDITS_URL
+                | OPENAI_IMAGE_GENERATIONS_URL
+                | OPENAI_IMAGE_EDITS_URL
+        )
+    {
         builder = builder.retry(reqwest::retry::never());
     }
     if let Some(proxy_url) = proxy.filter(|p| !p.trim().is_empty()) {
