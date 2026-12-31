@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use std::{env, path::PathBuf};
 
 fn main() -> Result<()> {
-    if env::args_os().any(|arg| arg == "-h") {
+    if env::args_os().any(|arg| arg == "-h" || arg == "--help") {
         println!("    --plugins PATH   原生插件清单，默认程序同目录 shared.toml");
         return shenbot::launch(Vec::new());
     }

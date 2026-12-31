@@ -32,12 +32,26 @@ fn digest(path: &Path) -> Result<String> {
 }
 pub fn init(dir: &Path) -> Result<()> {
     engine::ext_common::set_shared_directory(dir).map_err(anyhow::Error::msg)?;
+    cleanup_stale_shadows(&dir.join(".loaded"));
     let hashes = (
         digest(&dir.join(format!("{DLL_PREFIX}shen_engine{DLL_SUFFIX}")))?,
         digest(&std::env::current_exe()?)?,
     );
     ABI.set(hashes)
         .map_err(|_| anyhow::anyhow!("重复初始化共享引擎"))
+}
+
+/// 启动时清理历史未占用的影子动态库，避免 `.loaded/` 随多次热重载持续膨胀。
+fn cleanup_stale_shadows(loaded_dir: &Path) {
+    let Ok(entries) = fs::read_dir(loaded_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 #[cfg(windows)]

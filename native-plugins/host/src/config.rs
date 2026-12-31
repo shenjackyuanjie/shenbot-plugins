@@ -35,10 +35,10 @@ fn serial() -> String {
 }
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
-        let raw = fs::read_to_string(path).context("读取共享插件清单失败")?;
+        let raw = fs::read_to_string(path).context("读取原生插件清单失败")?;
         let mut cfg: Self = toml::from_str(&raw)
-            .map_err(|_| anyhow::anyhow!("共享清单格式错误，需使用 [[plugins]]"))?;
-        ensure!(!cfg.plugins.is_empty(), "共享清单为空");
+            .map_err(|_| anyhow::anyhow!("原生插件清单格式错误，需使用 [[plugins]]"))?;
+        ensure!(!cfg.plugins.is_empty(), "原生插件清单为空");
         let dir = path.parent().context("清单没有父目录")?;
         let mut ids = HashSet::new();
         for unit in &mut cfg.plugins {
@@ -48,7 +48,6 @@ impl Config {
                         .id
                         .bytes()
                         .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-'))
-                    && unit.id != "shared"
                     && ids.insert(unit.id.to_ascii_lowercase()),
                 "插件 ID 无效或重复"
             );

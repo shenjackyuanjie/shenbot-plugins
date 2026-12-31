@@ -8,6 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub mod dsh;
 mod upgrade;
 use ica_ext_sdk::{HostClient, LogLevel, PluginHandler};
 use tracing::instrument::WithSubscriber;
@@ -187,9 +188,9 @@ impl<H: PluginHandler> PluginHandler for SharedHandler<H> {
         tracing::dispatcher::with_default(&self.dispatch, || self.inner.startup_error())
     }
 
-    async fn on_ready(&self, host: HostClient, ack: ica_ext_sdk::HelloAck) {
+    async fn on_ready(&self, host: HostClient, snapshot: ica_ext_sdk::HostSnapshot) {
         self.inner
-            .on_ready(host, ack)
+            .on_ready(host, snapshot)
             .with_subscriber(self.dispatch.clone())
             .await;
     }

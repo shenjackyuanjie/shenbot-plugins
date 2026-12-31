@@ -437,11 +437,9 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "serde_norway",
  "tokio",
  "toml",
  "tracing",
- "url",
  "uuid",
 ]
 
@@ -654,7 +652,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -712,14 +710,16 @@ dependencies = [
 
 [[package]]
 name = "ext-common"
-version = "0.1.0"
+version = "0.10.0"
 dependencies = [
+ "fs2",
  "ica-ext-sdk",
  "serde_json",
- "shenctl",
+ "serde_norway",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -1235,7 +1235,6 @@ dependencies = [
  "base64",
  "chrono",
  "clap",
- "codex-ext",
  "ext-common",
  "hex",
  "ica-ext-sdk",
@@ -2626,7 +2625,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
